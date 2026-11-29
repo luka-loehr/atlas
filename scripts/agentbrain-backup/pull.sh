@@ -9,11 +9,12 @@
 #   $DEST/latest.json.gz             the newest archive
 #   $DEST/daily/<YYYY-MM-DD>.json.gz  the last archive of each day (UTC)
 #
-# The archive is gzipped JSON (format agentbrain-backup/1) of every project,
-# memory, relation, version, task and activity row plus the account's auth
-# rows. It is fetched with a backup key, which can download the archive and do
-# nothing else. Every download is checked before it replaces anything: the
-# SHA-256 the server sends, gzip integrity, the format and the counts.
+# The archive is gzipped JSON (format agentbrain-backup/1 or E2EE
+# agentbrain-e2ee-backup/1) of the account's memories, relations, versions,
+# tasks and activity rows (or encrypted envelopes) plus auth rows. It is fetched
+# with a backup key, which can download the archive and do nothing else. Every
+# download is checked before it replaces anything: the SHA-256 the server sends,
+# gzip integrity, the format and the counts.
 #
 # Shrink brake: an archive with far fewer memories than the last one is kept
 # under held/ instead, latest and daily stay as they were, and the run fails
@@ -64,9 +65,17 @@ exported=$(header x-agentbrain-exported-at)
 got=$(sha256sum "$tmp" | cut -d' ' -f1)
 [ -n "$want" ] && [ "$want" = "$got" ] || die "checksum mismatch (server ${want:-none}, file $got)"
 gzip -t "$tmp" || die "archive is not valid gzip"
-check=$(gzip -dc "$tmp" | jq -r '[.format, (.nodes | length), (.edges | length), (.node_versions | length)] | @tsv') \
-  || die "archive is not valid JSON"
-[ "$check" = "agentbrain-backup/1	$nodes	$edges	$versions" ] || die "archive content ($check) does not match its headers ($nodes/$edges/$versions)"
+check=$(gzip -dc "$tmp" | jq -r '
+  if .format == "agentbrain-e2ee-backup/1" then
+    [.format, (.envelopes | length), 0, 0]
+  else
+    [.format, (.nodes | length), (.edges | length), (.node_versions | length)]
+  end | @tsv
+') || die "archive is not valid JSON"
+case "$check" in
+  "agentbrain-backup/1	$nodes	$edges	$versions"|"agentbrain-e2ee-backup/1	$nodes	$edges	$versions") ;;
+  *) die "archive content ($check) does not match its headers ($nodes/$edges/$versions)" ;;
+esac
 bytes=$(stat -c %s "$tmp")
 chmod 0640 "$tmp"
 
