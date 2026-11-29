@@ -67,7 +67,7 @@ got=$(sha256sum "$tmp" | cut -d' ' -f1)
 gzip -t "$tmp" || die "archive is not valid gzip"
 check=$(gzip -dc "$tmp" | jq -r '
   if .format == "agentbrain-e2ee-backup/1" then
-    [.format, (.envelopes | length), 0, 0]
+    [.format, ((.e2ee_envelopes // .envelopes) | length), 0, 0]
   else
     [.format, (.nodes | length), (.edges | length), (.node_versions | length)]
   end | @tsv
