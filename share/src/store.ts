@@ -10,7 +10,14 @@ export interface Env {
   UNLOCK_LIMIT?: RateLimit;
   /** Password tries per share from anywhere, against guessing from many addresses. */
   UNLOCK_LIMIT_SHARE?: RateLimit;
+  /** Hard spend/abuse caps ($10/mo ceiling); absent in unit tests. */
+  PUBLIC_LIMIT?: RateLimit;
+  PUBLIC_LIMIT_GLOBAL?: RateLimit;
+  ADMIN_LIMIT_GLOBAL?: RateLimit;
 }
+
+/** Upper bound on shares inspected in one daily cron sweep (prevents runaway R2 list loops). */
+const MAX_SWEEP_SHARES = 500;
 
 export async function loadManifest(bucket: R2Bucket, id: string): Promise<Manifest | null> {
   const obj = await bucket.get(shareKey(id));
@@ -90,6 +97,7 @@ export async function sweep(bucket: R2Bucket, now: number): Promise<{ checked: n
   do {
     const page = await bucket.list({ prefix: "s/", delimiter: "/", limit: 1000, cursor });
     for (const prefix of page.delimitedPrefixes) {
+      if (checked >= MAX_SWEEP_SHARES) return { checked, deleted };
       const id = prefix.slice(2, -1);
       if (!id) continue;
       checked++;
