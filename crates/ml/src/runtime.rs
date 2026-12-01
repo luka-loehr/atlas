@@ -14,10 +14,14 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
+use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{RunOptions, Session};
+
+static ENV: OnceLock<Environment> = OnceLock::new();
 
 /// What the embedding model needs on the card, with headroom (MiB).
 const EMBEDDING_RESERVE_MB: u64 = 5 * 1024;
@@ -37,13 +41,18 @@ pub enum Device {
 /// Loads the runtime once. Without it nothing in the vision stage runs; the
 /// embeddings (llama.cpp) are unaffected.
 pub fn init() -> Result<()> {
+    if ENV.get().is_some() {
+        return Ok(());
+    }
     let path = std::env::var("ORT_DYLIB_PATH").unwrap_or_else(|_| {
         "/usr/local/lib/atlas/onnxruntime/onnxruntime/capi/libonnxruntime.so.1.31.1".into()
     });
-    ort::init_from(&path)
+    let env = ort::init_from(&path)
         .with_context(|| format!("cannot load ONNX Runtime from {path}"))?
         .with_name("atlas-ml")
-        .commit();
+        .build()
+        .map_err(|e| anyhow::anyhow!("onnxruntime init: {e}"))?;
+    let _ = ENV.set(env);
     Ok(())
 }
 
@@ -91,11 +100,14 @@ impl Model {
 
 /// A model on `device`.
 pub fn session(path: &Path, device: Device) -> Result<Model> {
+    let env = ENV
+        .get()
+        .context("ONNX Runtime is not initialized (call runtime::init first)")?;
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .min(8);
-    let builder = Session::builder()
+    let builder = Session::builder(env)
         .map_err(|e| anyhow::anyhow!("onnxruntime: {e}"))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| anyhow::anyhow!("onnxruntime: {e}"))?
