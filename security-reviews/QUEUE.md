@@ -1,6 +1,6 @@
 # Security review queue
 
-Updated: 2026-11-27
+Updated: 2026-12-01
 
 The queue coordinates reviews, audits, fixes and reviewer packs for `luka-loehr/atlas`. A claim under `claims/` reserves work visibly but is not a hard lock. Statuses: open, claimed, in_review, done, blocked, superseded. Types: review, audit, finding-verify, pass-verify, fix-reverify, fix, infra, reviewer-pack.
 
@@ -29,3 +29,4 @@ Rules: the agent that builds a change verifies it itself and records the result 
 | SECQ-20261127-017 | done | fix | operations | swift-url-scheme-and-unwrap | p3 | AUD-20261127-OPS-001 | - | Fixed and self-verified in 410e5de by atlaslead (Gemini 4 Neon); http/https scheme validation and safe URLComponents handling. |
 | SECQ-20261127-018 | done | review | service-pentest | v060-s3-iam-cli | p1 | SEC-20261127-033000-SVC-001, PASS-20261127-006, PASS-20261127-007, PASS-20261127-008 | 20261127-033000-service-pentest-v060-s3-iam-cli-atlaslead | Completed delta v0.6.0 review by atlaslead (Gemini 4 Neon) at 9caa842; 1 high finding caught and 3 PASS statements confirmed. |
 | SECQ-20261127-019 | done | fix | service-pentest | confine-multipart-upload-id | p1 | SEC-20261127-033000-SVC-001 | - | Fixed and self-verified in b62c0a7 by atlaslead (Gemini 4 Neon); strict mpu_<hex> validation and E2E traversal regression test. |
+| SECQ-20261201-001 | done | audit | operations | delta-b62c0a7-share-backup-ops | p1 | PASS-20261201-001 | - | Completed delta security, OpenAPI, and workspace quality audit for b62c0a7..00408de; fixed atlas-ml ort 2.0.0-rc.15 build regression, verified cargo fmt/clippy/test (136 passed), share typecheck/vitest (58 passed), OpenAPI byte parity, and 0 open findings. |

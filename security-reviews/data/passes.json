@@ -119,6 +119,21 @@
       "verify_session": "atlaslead@2026-11-27 (overnight v0.6.0 session)",
       "queue": "SECQ-20261127-018",
       "verify_run": "runs/20261127-033000-service-pentest-v060-s3-iam-cli-atlaslead/"
+    },
+    {
+      "id": "PASS-20261201-001",
+      "scope": "delta-b62c0a7-share-caps-cover-backup-ops",
+      "statement": "Delta audit for b62c0a7..00408de verified: (1) share R2/Worker spend caps (crates/server/src/share/remote.rs poison-safe DailyBudget 25k Class A / 200k Class B / 10 GiB/day, share/src/index.ts pre-handler rate limits with 429 + no-store, share/src/store.ts MAX_SWEEP_SHARES=500, share/wrangler.jsonc bindings), (2) password-share cover toggle (default show_cover=false, owner/admin RBAC on PATCH /v1/shares/{id}, visible asset validation, privacy-preserving OG card when hidden) and POST /v1/assets/{id}/rotate (media write scope, 64-hex ID + util::confine, atomic rewrite), (3) scripts/agentbrain-backup/pull.sh E2EE envelope validation with literal case matching and integer-guaranteed counts, (4) scripts/atlas/atlas-server.service RequiresMountsFor=/srv/bulk and scripts/power/atlas-rtcwake flock + weekday/weekend wake slots, (5) OpenAPI 3.1 schema byte-for-byte parity with crates/server, and (6) atlas-ml adapted and pinned to ort =2.0.0-rc.15 (cargo fmt --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace 136/136 passed, share typecheck & vitest 58/58 passed).",
+      "origin_run": "delta-audit@2026-12-01",
+      "found_by": "atlas-delta-audit",
+      "found_model": "Gemini 4 Neon",
+      "found_session": "atlas-delta-audit@2026-12-01",
+      "verify_status": "confirmed",
+      "verify_by": "atlas-delta-audit",
+      "verify_model": "Gemini 4 Neon",
+      "verify_session": "atlas-delta-audit@2026-12-01",
+      "queue": "SECQ-20261201-001",
+      "verify_run": "delta-audit@2026-12-01"
     }
   ]
 }
