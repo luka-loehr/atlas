@@ -61,16 +61,31 @@ struct RootView: View {
                 ConnectScreen()
             }
         }
-        .task(id: session.config) {
+        .task(id: session.activeSessionKey) {
             #if targetEnvironment(simulator)
             // ATLAS_TAB=albums|drive|settings|search opens a simulator on that tab
             if let wanted = ProcessInfo.processInfo.environment["ATLAS_TAB"] { tab = wanted }
             #endif
+            Machine.shared.reset()
+            let wasDemo = library.client.isDemo
             guard session.isConnected else {
                 library.host = ""
-                library.reset()
+                if wasDemo { library.clearMemory() } else { library.reset() }
                 return
             }
+            if session.isDemoMode {
+                library.clearMemory()
+                library.host = session.base
+                MediaCache.shared.client = library.client
+                await library.start()
+                CacheWarmer.shared.start(library)
+                Task {
+                    await Covers.shared.load(library.client)
+                    if let fresh = try? await library.client.places() { PlacesMemo.places = fresh }
+                }
+                return
+            }
+            if wasDemo { library.clearMemory() }
             library.host = session.base
             MediaCache.shared.client = library.client
             // the backup always runs: photos taken while the app was closed
@@ -88,7 +103,7 @@ struct RootView: View {
             }
             // back online (or on Wi-Fi again): everything carries on at once
             NetworkWatch.shared.start {
-                guard session.isConnected else { return }
+                guard session.isConnected, !session.isDemoMode else { return }
                 Task { await library.refresh() }
                 BackupService.shared.kick()
                 ThumbFill.shared.resume()
@@ -97,7 +112,7 @@ struct RootView: View {
             await WidgetShelf.shared.refresh(library: library, force: true)
         }
         .onChange(of: scenePhase) { _, phase in
-            guard session.isConnected else { return }
+            guard session.isConnected, !session.isDemoMode else { return }
             switch phase {
             case .background:
                 BackupService.shared.background()

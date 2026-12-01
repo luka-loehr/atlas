@@ -65,6 +65,7 @@ struct AssetFace: Codable, Sendable, Identifiable, Hashable {
 extension PhotoClient {
     /// People and pets; the hidden ones instead with `hidden`.
     func persons(hidden: Bool = false) async throws -> [Person] {
+        if isDemo { return DemoStore.shared.persons(hidden: hidden) }
         struct R: Codable { let people: [Person] }
         let r: R = try await get(hidden ? "/people?hidden=true" : "/people")
         return r.people
@@ -72,6 +73,7 @@ extension PhotoClient {
 
     /// Out of People, search and the info panel (or back).
     func setPersonHidden(_ id: Int64, _ hidden: Bool) async throws {
+        if isDemo { DemoStore.shared.setPersonHidden(id, hidden); return }
         struct Body: Encodable { let hidden: Bool }
         try await sendRaw("PATCH", "/people/\(id)", body: Body(hidden: hidden))
     }
@@ -79,6 +81,7 @@ extension PhotoClient {
     /// Hides the unnamed people in these photos (a group photo of
     /// strangers); named people stay.
     func hideFaces(inAssets ids: [String]) async throws {
+        if isDemo { return }
         struct Body: Encodable { let assets: [String] }
         try await sendRaw("POST", "/faces/hide", body: Body(assets: ids))
     }
@@ -88,12 +91,14 @@ extension PhotoClient {
     }
 
     func renamePerson(_ id: Int64, name: String) async throws {
+        if isDemo { DemoStore.shared.renamePerson(id, name: name); return }
         struct Body: Encodable { let name: String }
         try await sendRaw("PATCH", "/people/\(id)", body: Body(name: name))
     }
 
     /// Make one concrete face crop the person's avatar everywhere.
     func setPersonCover(_ personId: Int64, faceId: Int64) async throws {
+        if isDemo { return }
         struct Body: Encodable { let cover_face: Int64 }
         try await sendRaw("PATCH", "/people/\(personId)", body: Body(cover_face: faceId))
     }

@@ -47,30 +47,37 @@ extension PhotoClient {
     // MARK: - Mutations (POST, {"ids":[...], "value"?:Bool})
 
     func favorite(_ ids: [String], _ value: Bool) async throws {
+        if isDemo { DemoStore.shared.setFavorite(ids, value); return }
         try await mutate("/assets/favorite", ids: ids, value: value)
     }
 
     func archive(_ ids: [String], _ value: Bool) async throws {
+        if isDemo { DemoStore.shared.setArchive(ids, value); return }
         try await mutate("/assets/archive", ids: ids, value: value)
     }
 
     func trash(_ ids: [String]) async throws {
+        if isDemo { DemoStore.shared.trashAssets(ids); return }
         try await mutate("/assets/trash", ids: ids)
     }
 
     func restore(_ ids: [String]) async throws {
+        if isDemo { DemoStore.shared.restoreAssets(ids); return }
         try await mutate("/assets/restore", ids: ids)
     }
 
     func lock(_ ids: [String], _ value: Bool) async throws {
+        if isDemo { DemoStore.shared.setLocked(ids, value); return }
         try await mutate("/assets/lock", ids: ids, value: value)
     }
 
     func deletePermanent(_ ids: [String]) async throws {
+        if isDemo { DemoStore.shared.deletePermanent(ids); return }
         try await mutate("/assets/delete", ids: ids)
     }
 
     func emptyTrash() async throws {
+        if isDemo { DemoStore.shared.emptyPhotoTrash(); return }
         try await sendRaw("POST", "/library/trash/empty", body: EmptyBody())
     }
 
@@ -81,6 +88,7 @@ extension PhotoClient {
 
     /// A title that exists already returns that album (titles are unique).
     func createAlbum(_ title: String) async throws -> Album {
+        if isDemo { return DemoStore.shared.createAlbum(title) }
         struct R: Decodable { let id: Int; let title: String }
         let data = try await sendRaw("POST", "/albums", body: TitleBody(title: title))
         let r = try Self.decoder.decode(R.self, from: data)
@@ -88,19 +96,23 @@ extension PhotoClient {
     }
 
     func renameAlbum(_ id: Int, to title: String) async throws {
+        if isDemo { DemoStore.shared.renameAlbum(id, to: title); return }
         try await sendRaw("PATCH", "/albums/\(id)", body: TitleBody(title: title))
     }
 
     /// The album only; its photos stay in the library.
     func deleteAlbum(_ id: Int) async throws {
+        if isDemo { DemoStore.shared.deleteAlbum(id); return }
         try await sendRaw("DELETE", "/albums/\(id)", body: EmptyBody())
     }
 
     func addToAlbum(_ id: Int, _ ids: [String]) async throws {
+        if isDemo { DemoStore.shared.addToAlbum(id, ids); return }
         try await sendRaw("POST", "/albums/\(id)/assets", body: AssetIDsBody(ids: ids))
     }
 
     func removeFromAlbum(_ id: Int, _ ids: [String]) async throws {
+        if isDemo { DemoStore.shared.removeFromAlbum(id, ids); return }
         try await sendRaw("DELETE", "/albums/\(id)/assets", body: AssetIDsBody(ids: ids))
     }
 
@@ -114,6 +126,7 @@ extension PhotoClient {
 
     /// Returns the subset of `hashes` already present on the server.
     func exists(hashes: [String]) async throws -> Set<String> {
+        if isDemo { return [] }
         struct R: Codable { let have: [String] }
         let data = try await sendRaw("POST", "/assets/exists", body: HashesBody(hashes: hashes))
         return Set(try Self.decoder.decode(R.self, from: data).have)

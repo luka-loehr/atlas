@@ -109,7 +109,10 @@ final class MediaCache {
 
     /// A grid thumbnail that is ready now, or nil.
     func gridImage(id: String, pixels: Int) -> PlatformImage? {
-        gridRam.object(forKey: Self.gridKey(id, pixels) as NSString) ?? seeds[id]
+        if DemoStore.isDemoID(id) {
+            return DemoRenderer.shared.gridImage(id: id, pixels: pixels)
+        }
+        return gridRam.object(forKey: Self.gridKey(id, pixels) as NSString) ?? seeds[id]
     }
 
     private static func gridKey(_ id: String, _ pixels: Int) -> String { "\(id)@\(pixels)" }
@@ -146,6 +149,18 @@ final class MediaCache {
         let key = Self.gridKey(id, pixels)
         nextToken += 1
         let token = nextToken
+        if DemoStore.isDemoID(id) {
+            let ticket = Ticket(key: key, token: token)
+            let op = BlockOperation {
+                let img = DemoRenderer.shared.gridImage(id: id, pixels: pixels)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { done(img) }
+                }
+            }
+            op.queuePriority = urgent ? .veryHigh : .normal
+            Self.decodeQueue.addOperation(op)
+            return ticket
+        }
         if let job = jobs[key] {
             job.waiters[token] = done
             if urgent, let op = job.operation, !op.isExecuting { op.queuePriority = .veryHigh }
@@ -262,6 +277,9 @@ final class MediaCache {
 
     /// A decoded image for `url` that is ready now.
     func cached(_ url: URL, maxPixel: CGFloat? = nil) -> PlatformImage? {
+        if DemoStore.isDemoURL(url) {
+            return DemoRenderer.shared.cached(url: url, maxPixel: maxPixel)
+        }
         let k = Self.urlKey(url, maxPixel)
         if let img = windowRam[k] { return img }
         let key = Self.key(of: url)
@@ -289,6 +307,11 @@ final class MediaCache {
     }
 
     private func fetch(_ url: URL, maxPixel: CGFloat?, priority: MediaFetch.Priority) async -> PlatformImage? {
+        if DemoStore.isDemoURL(url) {
+            return await Self.onDecodeQueue(priority == .visible ? .veryHigh : .normal) {
+                DemoRenderer.shared.image(for: url, maxPixel: maxPixel)
+            }
+        }
         if let img = cached(url, maxPixel: maxPixel) { return img }
         if Task.isCancelled { return nil }
         let key = Self.key(of: url)
@@ -356,7 +379,7 @@ final class MediaCache {
     /// 2 nearest photos, the first seconds of the videos among them. What
     /// fell out of the window is cancelled and released.
     func viewerFocus(_ pages: [Asset], index: Int, forward: Bool) {
-        guard !pages.isEmpty, !client.host.isEmpty else { return }
+        guard !pages.isEmpty, !client.host.isEmpty, !client.isDemo else { return }
         let ahead = 14, behind = 10
         // decoded previews cost about 7 MB each; small phones hold fewer
         let decodeReach = ProcessInfo.processInfo.physicalMemory >= 5 << 30 ? ahead : 4
@@ -446,6 +469,9 @@ final class MediaCache {
     /// is one, else downloaded into the cache first.
     nonisolated func shareableOriginal(_ id: String, from url: URL, named name: String,
                                        in folder: URL, video: Bool) async -> URL? {
+        if DemoStore.isDemoID(id) || DemoStore.isDemoURL(url) {
+            return DemoRenderer.shared.writeShareableJPEG(id: id, named: name, in: folder)
+        }
         do {
             let file = try await MediaFetch.shared.file(.init(.original, id), from: url, priority: .visible)
             let raw = file.pathExtension.lowercased()

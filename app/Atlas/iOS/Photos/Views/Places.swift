@@ -341,6 +341,13 @@ final class Covers {
     }
 
     func load(_ client: PhotoClient) async {
+        if client.isDemo {
+            let demo = DemoStore.shared.covers()
+            places = demo.places
+            countries = demo.countries
+            years = demo.years
+            return
+        }
         guard Date().timeIntervalSince(asked) > 1800 else { return }
         asked = Date()
         guard let r: Saved = try? await client.get("/covers") else { asked = .distantPast; return }
@@ -452,6 +459,7 @@ enum PlacesMemo {
         return (try? JSONDecoder().decode([PlaceSummary].self, from: data)) ?? []
     }() {
         didSet {
+            guard !places.contains(where: { $0.cover.map(DemoStore.isDemoID) == true }) else { return }
             let data = try? JSONEncoder().encode(places)
             Task.detached(priority: .utility) { try? data?.write(to: file, options: .atomic) }
         }
@@ -461,6 +469,12 @@ enum PlacesMemo {
 extension PhotoClient {
     /// Every place with photos, most photographed first.
     func places() async throws -> [PlaceSummary] {
+        if isDemo {
+            return DemoStore.shared.places().map {
+                PlaceSummary(id: $0.id, name: $0.name, region: $0.region, country: $0.country,
+                             photos: $0.photos, cover: $0.cover, lat: $0.lat, lon: $0.lon)
+            }
+        }
         struct R: Decodable { let places: [PlaceSummary] }
         let r: R = try await get("/places")
         return r.places

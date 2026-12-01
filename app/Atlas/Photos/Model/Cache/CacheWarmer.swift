@@ -34,6 +34,10 @@ final class CacheWarmer {
 
     func start(_ library: Library) {
         self.library = library
+        if library.client.isDemo {
+            PeopleMemo.people = DemoStore.shared.persons(hidden: false)
+            return
+        }
         guard task == nil else { return }
         generation += 1
         let gen = generation

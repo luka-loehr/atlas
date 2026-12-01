@@ -102,6 +102,17 @@ struct PhotosScreen: View {
                             .disabled(selection.isEmpty)
                     }
                 } else {
+                    if library.client.isDemo {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { showSettings = true } label: {
+                                Label("Demo", systemImage: "sparkles")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .tint(OnboardingContent.oceanBlue)
+                            .accessibilityLabel("Demo Mode Settings")
+                        }
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showSettings = true }
                     }

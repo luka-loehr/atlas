@@ -109,6 +109,8 @@ struct PhotoClient: Sendable {
     /// Server base URL, e.g. "http://atlas.your-tailnet.ts.net:8787".
     var host: String
 
+    var isDemo: Bool { DemoStore.isDemoHost(host) }
+
     static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
@@ -143,6 +145,7 @@ struct PhotoClient: Sendable {
     /// Every month with its count, newest first: the full shape of the
     /// library in one small response.
     func timelineIndex() async throws -> [TimelineBucket] {
+        if isDemo { return DemoStore.shared.timelineIndex() }
         struct R: Codable { let buckets: [TimelineBucket] }
         let r: R = try await get("/timeline")
         return r.buckets
@@ -150,10 +153,12 @@ struct PhotoClient: Sendable {
 
     /// The assets of one month, newest first.
     func timelineBucket(_ key: String) async throws -> AssetColumns {
-        try await get("/timeline/\(key)")
+        if isDemo { return DemoStore.shared.timelineBucket(key) }
+        return try await get("/timeline/\(key)")
     }
 
     func albums() async throws -> [Album] {
+        if isDemo { return DemoStore.shared.listAlbums() }
         struct R: Codable { let albums: [Album] }
         let r: R = try await get("/albums")
         return r.albums
@@ -162,11 +167,13 @@ struct PhotoClient: Sendable {
     private struct Collection: Codable { let assets: AssetColumns }
 
     func albumAssets(_ id: Int) async throws -> [Asset] {
+        if isDemo { return DemoStore.shared.albumAssets(id) }
         let r: Collection = try await get("/albums/\(id)")
         return r.assets.assets
     }
 
     func collection(_ path: String) async throws -> [Asset] {
+        if isDemo { return DemoStore.shared.collection(path) }
         let r: Collection = try await get(path)
         return r.assets.assets
     }
@@ -211,6 +218,7 @@ struct PhotoClient: Sendable {
     /// Loads the search model on the server if it went idle, so the first
     /// query does not wait for it (that takes up to ~15 s).
     func warmSearch() async {
+        if isDemo { return }
         guard let url = url("/search/warm") else { return }
         var req = URLRequest(url: url, timeoutInterval: 60)
         req.httpMethod = "POST"
@@ -219,6 +227,7 @@ struct PhotoClient: Sendable {
     }
 
     func search(_ q: String) async throws -> SearchResult {
+        if isDemo { return DemoStore.shared.search(q) }
         struct R: Codable {
             let assets: AssetColumns
             let people: [Person]?

@@ -31,6 +31,31 @@ struct MacSidebar: View {
             list
             VStack(spacing: 1) {
                 Divider().padding(.horizontal, 6).padding(.bottom, 6)
+                if model.session.isDemoMode {
+                    Button {
+                        window.search = ""
+                        window.sidebar = .server
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(OnboardingContent.oceanBlue)
+                            Text("Demo Mode")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(OnboardingContent.oceanBlue)
+                            Spacer()
+                            Text("Exit")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(OnboardingContent.oceanBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 4)
+                    .help("Open Demo Mode settings to exit")
+                }
                 if model.library.sharing { FixedRow(item: .sharedLinks) }
                 FixedRow(item: .server)
             }

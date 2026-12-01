@@ -28,6 +28,7 @@ enum SearchExample {
 extension PhotoClient {
     /// The name of the most photographed place, if any photo has one.
     func topPlaceName() async throws -> String? {
+        if isDemo { return DemoStore.shared.places().first?.name }
         struct Place: Decodable { let name: String? }
         struct R: Decodable { let places: [Place] }
         let r: R = try await get("/places")

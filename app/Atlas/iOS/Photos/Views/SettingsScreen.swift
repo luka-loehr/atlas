@@ -23,6 +23,33 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             Form {
+                if session.isDemoMode {
+                    Section {
+                        HStack {
+                            icon("sparkles", OnboardingContent.oceanBlue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Demo Mode")
+                                    .font(.body.weight(.medium))
+                                Text("Offline sample library")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("Active")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(OnboardingContent.oceanBlue)
+                        }
+                        Button(role: .destructive) {
+                            dismiss()
+                            session.exitDemoMode()
+                        } label: {
+                            Label(session.hasSavedServer ? "Exit Demo & Return to Server" : "Exit Demo Mode",
+                                  systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                    } footer: {
+                        Text("Exploring offline sample photos, albums, semantic search, Drive files, and S3 buckets. Your real server credentials are never modified.")
+                    }
+                }
                 Section {
                     NavigationLink { ServerStatusScreen() } label: {
                         HStack {
@@ -34,8 +61,10 @@ struct SettingsScreen: View {
                             Text(statusText).foregroundStyle(.secondary)
                         }
                     }
-                    Button { showTerminal = true } label: { row("Terminal", "terminal.fill", .gray) }
-                        .tint(.primary)
+                    if !session.isDemoMode {
+                        Button { showTerminal = true } label: { row("Terminal", "terminal.fill", .gray) }
+                            .tint(.primary)
+                    }
                 }
                 if library.sharing {
                     Section {
@@ -44,11 +73,13 @@ struct SettingsScreen: View {
                         }
                     }
                 }
-                Section("Backup") {
-                    valueRow("Backup", backup.statusText, "arrow.triangle.2.circlepath", .green)
-                    // backed-up photos older than 30 days leave the iPhone on their own
-                    valueRow("Keep Last \(BackupService.keepDays) Days", backup.cleanupText, "iphone", .blue)
-                    syncRow
+                if !session.isDemoMode {
+                    Section("Backup") {
+                        valueRow("Backup", backup.statusText, "arrow.triangle.2.circlepath", .green)
+                        // backed-up photos older than 30 days leave the iPhone on their own
+                        valueRow("Keep Last \(BackupService.keepDays) Days", backup.cleanupText, "iphone", .blue)
+                        syncRow
+                    }
                 }
                 Section {
                     StorageBar(use: storage)
@@ -74,6 +105,19 @@ struct SettingsScreen: View {
                 } footer: {
                     Text("Grid thumbnails always stay on the iPhone. Previews, originals and videos fill up to \(MediaStore.budget.fileSize) as you browse and make room on their own, least used first. Automatic is a tenth of the free space.")
                 }
+                if !session.isDemoMode {
+                    Section {
+                        Button {
+                            dismiss()
+                            session.enterDemoMode()
+                        } label: {
+                            row("Try Demo Mode", "sparkles", OnboardingContent.oceanBlue)
+                        }
+                        .tint(.primary)
+                    } footer: {
+                        Text("Explore Atlas offline with sample data. Your saved server address and access token stay safely untouched.")
+                    }
+                }
             }
             .navigationTitle("Settings")
             .navigationDestination(isPresented: $showServer) { ServerStatusScreen() }
@@ -86,11 +130,14 @@ struct SettingsScreen: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .task(id: session.config) { await session.probe() }
+        .task(id: session.activeSessionKey) { await session.probe() }
         // start the live stream now, so the server screen is filled when it opens
-        .task(id: session.config) {
-            guard let api = session.api else { return }
-            await Machine.shared.keepLive(api)
+        .task(id: session.activeSessionKey) {
+            if session.isDemoMode {
+                await Machine.shared.keepDemoLive()
+            } else if let api = session.api {
+                await Machine.shared.keepLive(api)
+            }
         }
         .task { storage = await StorageUse.measure() }
         .task { await SyncStatus.shared.watch(library.client) }

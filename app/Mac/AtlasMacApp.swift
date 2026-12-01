@@ -53,21 +53,34 @@ final class AppModel {
     /// A connect link waiting for the owner's yes (`atlas://connect`).
     var connectLink: Session.ConnectLink?
 
-    private var started: ServerConfig?
+    private var startedKey: String?
 
     var userAlbums: [Album] { albums.filter(\.isUserAlbum) }
 
     /// Connects the shared layer to the server the session names: the
     /// library from disk, then the server; the cache fill and warmer behind.
     func start() async {
-        guard session.config != started else { return }
-        started = session.config
+        guard session.activeSessionKey != startedKey else { return }
+        startedKey = session.activeSessionKey
+        Machine.shared.reset()
+        let wasDemo = library.client.isDemo
         guard session.isConnected else {
             library.host = ""
-            library.reset()
+            if wasDemo { library.clearMemory() } else { library.reset() }
             albums = []
             return
         }
+        if session.isDemoMode {
+            library.clearMemory()
+            library.host = session.base
+            MediaCache.shared.client = library.client
+            async let albums: Void = loadAlbums()
+            await library.start()
+            CacheWarmer.shared.start(library)
+            _ = await albums
+            return
+        }
+        if wasDemo { library.clearMemory() }
         library.host = session.base
         MediaCache.shared.client = library.client
         async let probe: Void = session.probe()
@@ -76,7 +89,7 @@ final class AppModel {
         buildTiles()
         CacheWarmer.shared.start(library)
         NetworkWatch.shared.start { [weak self] in
-            guard let self, self.session.isConnected else { return }
+            guard let self, self.session.isConnected, !self.session.isDemoMode else { return }
             Task { await self.library.refresh() }
             ThumbFill.shared.resume()
         }
@@ -106,7 +119,7 @@ final class AppModel {
 
     /// Back in front: what changed on the server while the app was away.
     func refresh() async {
-        guard session.isConnected else { return }
+        guard session.isConnected, !session.isDemoMode else { return }
         await library.refresh()
         buildTiles()
         await loadAlbums()

@@ -60,6 +60,11 @@ final class Library {
     }
 
     func start() async {
+        if client.isDemo {
+            sharing = true
+            await loadFirst()
+            return
+        }
         if diskLoad == nil { diskLoad = Task { await loadFromDisk() } }
         async let flags: Void = loadSharing()
         await loadFirst()
@@ -73,6 +78,23 @@ final class Library {
 
     /// Fetch the index, then every month that is new or changed.
     func loadFirst() async {
+        if client.isDemo {
+            guard !refreshing else { return }
+            refreshing = true
+            defer { refreshing = false }
+            let fresh = DemoStore.shared.timelineIndex()
+            var loadedCols: [String: AssetColumns] = [:]
+            for bucket in fresh { loadedCols[bucket.key] = DemoStore.shared.timelineBucket(bucket.key) }
+            index = fresh
+            columns = loadedCols
+            online = true
+            let snapshot = await Self.build(index: fresh, columns: loadedCols)
+            assets = snapshot.assets
+            months = snapshot.months
+            indexByID = snapshot.indexByID
+            loaded = true
+            return
+        }
         await diskLoad?.value
         guard !host.isEmpty, !refreshing else { return }
         refreshing = true
@@ -276,8 +298,8 @@ final class Library {
         }
     }
 
-    /// Forget everything (the app was disconnected from its server).
-    func reset() {
+    /// Clears in-memory timeline state without deleting cached real-server data on disk.
+    func clearMemory() {
         ThumbFill.shared.stop()
         assets = []
         months = []
@@ -287,6 +309,11 @@ final class Library {
         loaded = false
         sharing = false
         diskLoad = nil
+    }
+
+    /// Forget everything (the app was disconnected from its server).
+    func reset() {
+        clearMemory()
         Self.diskQueue.async {
             let directory = Self.directory
             try? FileManager.default.removeItem(at: directory)

@@ -147,13 +147,24 @@ struct MacConnectView: View {
                 .keyboardShortcut(.defaultAction)
 
                 Button {
+                    session.enterDemoMode()
+                } label: {
+                    Label("Try Demo", systemImage: "sparkles")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(OnboardingContent.oceanBlue)
+                .controlSize(.large)
+                .help("Explore Atlas offline with sample photos, albums, semantic search, Drive files, and S3 buckets.")
+
+                Button {
                     showSetupGuide = true
                 } label: {
                     Text("Don’t have a server yet? Set up Atlas…")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                .buttonStyle(.link)
+                .controlSize(.regular)
             }
             .frame(maxWidth: 320)
             .padding(.top, 4)

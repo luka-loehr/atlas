@@ -53,6 +53,7 @@ extension PhotoClient {
 
     /// Whether the server has atlas-share set up (`sharing` of GET /v1/server).
     func sharingAvailable() async throws -> Bool {
+        if isDemo { return true }
         struct R: Decodable { let sharing: Bool? }
         let r: R = try await get("/server")
         return r.sharing ?? false
@@ -60,13 +61,15 @@ extension PhotoClient {
 
     /// Live shares, newest first.
     func shares() async throws -> [Share] {
+        if isDemo { return DemoStore.shared.listShares() }
         struct R: Decodable { let shares: [Share] }
         let r: R = try await get("/shares")
         return r.shares
     }
 
     func share(_ id: String) async throws -> Share {
-        try await get("/shares/\(id)")
+        if isDemo, let s = DemoStore.shared.share(id) { return s }
+        return try await get("/shares/\(id)")
     }
 
     private struct NewShare: Encodable {
@@ -89,6 +92,10 @@ extension PhotoClient {
     func createShare(title: String, ids: [String]? = nil, album: Int? = nil, days: Int = 7,
                      allowDownload: Bool = false, password: String? = nil,
                      showCover: Bool = false) async throws -> Share {
+        if isDemo {
+            return DemoStore.shared.createShare(title: title, ids: ids, album: album, days: days,
+                                                allowDownload: allowDownload, password: password, showCover: showCover)
+        }
         guard let url = url("/shares") else { throw URLError(.badURL) }
         var req = URLRequest(url: url, timeoutInterval: 30)
         req.httpMethod = "POST"
@@ -106,6 +113,9 @@ extension PhotoClient {
 
     /// Toggles whether a password-protected share shows its cover photo in link previews.
     func setShareCoverPreview(_ id: String, showCover: Bool) async throws -> Share {
+        if isDemo, let updated = DemoStore.shared.setShareCoverPreview(id, showCover: showCover) {
+            return updated
+        }
         guard let url = url("/shares/\(id)") else { throw URLError(.badURL) }
         var req = URLRequest(url: url, timeoutInterval: 30)
         req.httpMethod = "PATCH"
@@ -122,6 +132,7 @@ extension PhotoClient {
 
     /// The files leave atlas-share and the link stops working.
     func stopSharing(_ id: String) async throws {
+        if isDemo { DemoStore.shared.stopSharing(id); return }
         struct Empty: Encodable {}
         try await sendRaw("DELETE", "/shares/\(id)", body: Empty())
     }

@@ -5,6 +5,7 @@ import UIKit
 /// with procedural vector server scenes, one-tap AI agent setup docs, and fast
 /// `atlas://connect` pairing.
 struct ConnectScreen: View {
+    @Environment(Session.self) private var session
     @State private var page = 0
     @State private var userInteracted = false
     @State private var showConnect = false
@@ -93,6 +94,19 @@ struct ConnectScreen: View {
                     .buttonStyle(.borderedProminent)
                     .tint(OnboardingContent.oceanBlue)
                     .controlSize(.large)
+
+                    Button {
+                        session.enterDemoMode()
+                    } label: {
+                        Label("Try Demo", systemImage: "sparkles")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(OnboardingContent.oceanBlue)
+                    .controlSize(.large)
+                    .accessibilityHint("Explore Atlas offline with sample photos, albums, search, Drive files, and S3 buckets.")
 
                     Button {
                         showSetupGuide = true

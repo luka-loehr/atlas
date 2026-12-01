@@ -166,7 +166,7 @@ struct ViewerVideo: View {
 
     @MainActor
     private func setup() async {
-        guard player == nil, let url else { return }
+        guard !DemoStore.isDemoID(id), player == nil, let url else { return }
         // through the media cache: its first seconds are usually on the
         // phone already (the viewer fetches them ahead), the rest streams
         let item = AVPlayerItem(asset: VideoCache.shared.asset(id: id, remote: url))

@@ -9,14 +9,26 @@ final class Session {
     enum Reachability: Equatable { case unknown, online, offline, unauthorized }
 
     private(set) var config: ServerConfig?
-    private(set) var reachability: Reachability = .unknown
-    private(set) var info: ServerInfo?
+    private(set) var isDemoMode = false
+    private var realReachability: Reachability = .unknown
+    private var realInfo: ServerInfo?
 
-    var api: API? { config.map(API.init) }
-    var isConnected: Bool { config != nil }
+    var reachability: Reachability { isDemoMode ? .online : realReachability }
+    var info: ServerInfo? { isDemoMode ? DemoStore.serverInfo : realInfo }
+
+    var api: API? { isDemoMode ? nil : config.map(API.init) }
+    var isConnected: Bool { isDemoMode || config != nil }
+    var hasSavedServer: Bool { config != nil }
+    /// Stable key for SwiftUI `.task(id:)` hooks that need to reload when
+    /// switching between real servers, Demo Mode, and signed-out state.
+    var activeSessionKey: String {
+        if isDemoMode { return DemoStore.host }
+        return config?.url.absoluteString ?? "none"
+    }
     /// "http://atlas.example.ts.net:8787", the base the photo and drive
     /// clients build their URLs from.
     var base: String {
+        if isDemoMode { return DemoStore.host }
         guard let text = config?.url.absoluteString else { return "" }
         return text.hasSuffix("/") ? String(text.dropLast()) : text
     }
@@ -56,31 +68,45 @@ final class Session {
         UserDefaults.standard.set(url.absoluteString, forKey: "server.url")
         Keychain.write("server.token", candidate.token)
         AtlasAuth.token = candidate.token
+        self.isDemoMode = false
         self.config = candidate
-        self.info = info
-        self.reachability = .online
+        self.realInfo = info
+        self.realReachability = .online
+    }
+
+    /// Starts offline App Store Demo Mode without touching real server credentials.
+    func enterDemoMode() {
+        DemoStore.shared.reset()
+        isDemoMode = true
+    }
+
+    /// Leaves Demo Mode without touching real server credentials.
+    func exitDemoMode() {
+        isDemoMode = false
+        DemoRenderer.shared.clearCache()
     }
 
     func disconnect() {
+        isDemoMode = false
         UserDefaults.standard.removeObject(forKey: "server.url")
         Keychain.delete("server.token")
         AtlasAuth.token = ""
         config = nil
-        info = nil
-        reachability = .unknown
+        realInfo = nil
+        realReachability = .unknown
     }
 
     /// Ask the server who it is; the answer is the app's idea of "online".
     func probe() async {
-        guard let api else { return }
+        guard !isDemoMode, let api else { return }
         do {
-            info = try await api.get("server")
-            reachability = .online
+            realInfo = try await api.get("server")
+            realReachability = .online
         } catch APIError.unauthorized {
-            reachability = .unauthorized
+            realReachability = .unauthorized
         } catch is CancellationError {
         } catch {
-            reachability = .offline
+            realReachability = .offline
         }
     }
 

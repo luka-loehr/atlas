@@ -54,6 +54,28 @@ struct AssetInfo: Decodable {
         case exif, people, text
     }
 
+    init(id: String, takenAt: Date? = nil, origName: String? = nil, camera: String? = nil,
+         width: Int? = nil, height: Int? = nil, sizeBytes: Int64? = nil,
+         lat: Double? = nil, lon: Double? = nil, place: String? = nil,
+         favorite: Bool? = nil, durationS: Double? = nil, exif: ExifBits? = nil,
+         people: [AssetFace] = [], text: String? = nil) {
+        self.id = id
+        self.takenAt = takenAt
+        self.origName = origName
+        self.camera = camera
+        self.width = width
+        self.height = height
+        self.sizeBytes = sizeBytes
+        self.lat = lat
+        self.lon = lon
+        self.place = place
+        self.favorite = favorite
+        self.durationS = durationS
+        self.exif = exif
+        self.people = people
+        self.text = text
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -82,6 +104,7 @@ struct AssetInfo: Decodable {
 extension PhotoClient {
     /// Detail payload for the viewer info sheet.
     func assetInfo(_ id: String) async throws -> AssetInfo {
-        try await get("/assets/\(id)")
+        if isDemo, let info = DemoStore.shared.assetInfo(id) { return info }
+        return try await get("/assets/\(id)")
     }
 }

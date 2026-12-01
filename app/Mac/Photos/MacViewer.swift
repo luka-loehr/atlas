@@ -458,7 +458,7 @@ private struct MacVideoPage: View {
         }
         .animation(.easeOut(duration: 0.15), value: ready)
         .task(id: asset.id) {
-            guard let remote = library.client.streamURL(asset.id) else { return }
+            guard !DemoStore.isDemoID(asset.id), let remote = library.client.streamURL(asset.id) else { return }
             let item = AVPlayerItem(asset: VideoCache.shared.asset(id: asset.id, remote: remote))
             let player = AVPlayer(playerItem: item)
             surface.attach(player)

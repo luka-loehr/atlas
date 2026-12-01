@@ -64,6 +64,29 @@ struct ServerStatusScreen: View {
                 }
             }
 
+            if session.isDemoMode {
+                Section("S3 Buckets") {
+                    ForEach(DemoStore.shared.s3Buckets) { bucket in
+                        LabeledContent {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(bucket.bytes.fileSize).monospacedDigit()
+                                Text("\(bucket.objects.formatted()) objects")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(bucket.id)
+                                Text("\(bucket.storageClass) · \(bucket.region)")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
             if let snapshot = machine.snapshot {
                 Section("About") {
                     LabeledContent("Name", value: snapshot.hostname)
@@ -73,15 +96,17 @@ struct ServerStatusScreen: View {
                 }
             }
 
-            Section {
-                Button("Restart Server", systemImage: "arrow.clockwise") { Task { await askPower(.restart) } }
-                Button("Shut Down Server", systemImage: "power", role: .destructive) { Task { await askPower(.shutdown) } }
-            }
-            .confirmationDialog(confirm == .restart ? "Restart Server?" : "Shut Down Server?",
-                                isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
-                if let action = confirm {
-                    Button(action == .restart ? "Restart" : "Shut Down", role: .destructive) {
-                        Task { try? await session.api?.send("POST", "system/power/\(action.rawValue)") }
+            if !session.isDemoMode {
+                Section {
+                    Button("Restart Server", systemImage: "arrow.clockwise") { Task { await askPower(.restart) } }
+                    Button("Shut Down Server", systemImage: "power", role: .destructive) { Task { await askPower(.shutdown) } }
+                }
+                .confirmationDialog(confirm == .restart ? "Restart Server?" : "Shut Down Server?",
+                                    isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
+                    if let action = confirm {
+                        Button(action == .restart ? "Restart" : "Shut Down", role: .destructive) {
+                            Task { try? await session.api?.send("POST", "system/power/\(action.rawValue)") }
+                        }
                     }
                 }
             }
@@ -93,12 +118,15 @@ struct ServerStatusScreen: View {
                 ServerUnavailableView()
             }
         }
-        .task(id: session.config) {
-            guard let api = session.api else { return }
-            await machine.keepLive(api)
+        .task(id: session.activeSessionKey) {
+            if session.isDemoMode {
+                await machine.keepDemoLive()
+            } else if let api = session.api {
+                await machine.keepLive(api)
+            }
         }
         .refreshable {
-            if let api = session.api { await machine.refresh(api) }
+            if !session.isDemoMode, let api = session.api { await machine.refresh(api) }
         }
     }
 }

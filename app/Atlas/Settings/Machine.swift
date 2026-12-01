@@ -139,6 +139,54 @@ final class Machine {
         }
     }
 
+    /// Streams realistic simulated server telemetry while Demo Mode is active.
+    func keepDemoLive() async {
+        watchers += 1
+        if watcher == nil {
+            watcher = Task { [weak self] in
+                guard let self else { return }
+                self.snapshot = DemoStore.systemSnapshot()
+                self.services = DemoStore.serviceReport()
+                self.drives = DemoStore.driveReport()
+                let now = Date()
+                var rx = 12_400_000.0
+                var tx = 4_800_000.0
+                var seeded: [MetricSample] = []
+                for step in stride(from: 60, through: 0, by: -1) {
+                    let t = now.addingTimeInterval(-Double(step))
+                    rx += 180_000 + 95_000 * abs(sin(Double(step) * 0.4))
+                    tx += 42_000 + 28_000 * abs(cos(Double(step) * 0.3))
+                    seeded.append(DemoStore.metricSample(at: t, rxAccum: rx, txAccum: tx))
+                }
+                self.samples = seeded
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled else { break }
+                    rx += 140_000 + 110_000 * abs(sin(Date().timeIntervalSince1970 * 0.5))
+                    tx += 35_000 + 25_000 * abs(cos(Date().timeIntervalSince1970 * 0.4))
+                    self.samples.append(DemoStore.metricSample(at: Date(), rxAccum: rx, txAccum: tx))
+                    if self.samples.count > 1200 { self.samples.removeFirst(self.samples.count - 1200) }
+                }
+            }
+        }
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+        watchers -= 1
+        if watchers == 0 {
+            watcher?.cancel()
+            watcher = nil
+        }
+    }
+
+    /// Clears cached telemetry when switching between Demo Mode and a real server.
+    func reset() {
+        watcher?.cancel()
+        watcher = nil
+        samples = []
+        snapshot = nil
+        services = nil
+        drives = nil
+    }
+
     private(set) var samples: [MetricSample] = []
     private(set) var snapshot: SystemSnapshot?
     private(set) var services: ServiceReport?

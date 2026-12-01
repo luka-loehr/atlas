@@ -129,7 +129,7 @@ struct AtlasCommands: Commands {
         CommandGroup(before: .windowList) {
             Button("Terminal") { openWindow(id: "terminal") }
                 .keyboardShortcut("t", modifiers: [.command, .option])
-                .disabled(!model.session.isConnected)
+                .disabled(!model.session.isConnected || model.session.isDemoMode)
             Divider()
         }
 

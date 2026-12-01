@@ -13,6 +13,13 @@ struct DriveFolder: Codable, Sendable, Identifiable, Hashable {
     let items: Int
     let bytes: Int64
 
+    init(id: Int, name: String, items: Int = 0, bytes: Int64 = 0) {
+        self.id = id
+        self.name = name
+        self.items = items
+        self.bytes = bytes
+    }
+
     // search results name folders without their totals
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +73,8 @@ struct DriveClient: Sendable {
     /// Server base URL, e.g. "http://atlas.your-tailnet.ts.net:8787".
     var host: String
 
+    var isDemo: Bool { DemoStore.isDemoHost(host) }
+
     private static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
@@ -104,15 +113,18 @@ struct DriveClient: Sendable {
     // MARK: Reads
 
     func list(folder: Int?) async throws -> DriveListing {
-        try await get("/folders/" + (folder.map(String.init) ?? "root"))
+        if isDemo { return DemoStore.shared.driveList(folder: folder) }
+        return try await get("/folders/" + (folder.map(String.init) ?? "root"))
     }
 
     func search(_ q: String) async throws -> DriveListing {
+        if isDemo { return DemoStore.shared.driveSearch(q) }
         let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(.init(charactersIn: "&+="))) ?? q
         return try await get("/search?q=\(enc)")
     }
 
     func trash() async throws -> [DriveFile] {
+        if isDemo { return DemoStore.shared.driveTrash() }
         let r: DriveListing = try await get("/trash")
         return r.files
     }
@@ -120,30 +132,47 @@ struct DriveClient: Sendable {
     // MARK: Mutations
 
     func createFolder(parent: Int?, name: String) async throws {
+        if isDemo { DemoStore.shared.driveCreateFolder(parent: parent, name: name); return }
         try await send("POST", "/folders", ["parent_id": parent, "name": name])
     }
 
     func renameFolder(_ id: Int, to name: String) async throws {
+        if isDemo { DemoStore.shared.driveRenameFolder(id, to: name); return }
         try await send("PATCH", "/folders/\(id)", ["name": name])
     }
 
     /// PERMANENT: folder + whole subtree. The UI confirms with the item count.
     func deleteFolder(_ id: Int) async throws {
+        if isDemo { DemoStore.shared.driveDeleteFolder(id); return }
         try await send("DELETE", "/folders/\(id)")
     }
 
     func renameFile(_ id: Int, to name: String) async throws {
+        if isDemo { DemoStore.shared.driveRenameFile(id, to: name); return }
         try await send("PATCH", "/files/\(id)", ["name": name])
     }
 
     func move(files: [Int] = [], folders: [Int] = [], to folder: Int?) async throws {
+        if isDemo { DemoStore.shared.driveMove(files: files, folders: folders, to: folder); return }
         try await send("POST", "/move", ["files": files, "folders": folders, "to": folder])
     }
 
-    func trashFiles(_ ids: [Int]) async throws { try await send("POST", "/trash", ["ids": ids]) }
-    func restore(_ ids: [Int]) async throws { try await send("POST", "/restore", ["ids": ids]) }
-    func deletePermanent(_ ids: [Int]) async throws { try await send("POST", "/delete", ["ids": ids]) }
-    func emptyTrash() async throws { try await send("POST", "/trash/empty") }
+    func trashFiles(_ ids: [Int]) async throws {
+        if isDemo { DemoStore.shared.driveTrashFiles(ids); return }
+        try await send("POST", "/trash", ["ids": ids])
+    }
+    func restore(_ ids: [Int]) async throws {
+        if isDemo { DemoStore.shared.driveRestore(ids); return }
+        try await send("POST", "/restore", ["ids": ids])
+    }
+    func deletePermanent(_ ids: [Int]) async throws {
+        if isDemo { DemoStore.shared.driveDeletePermanent(ids); return }
+        try await send("POST", "/delete", ["ids": ids])
+    }
+    func emptyTrash() async throws {
+        if isDemo { DemoStore.shared.driveEmptyTrash(); return }
+        try await send("POST", "/trash/empty")
+    }
 
     // MARK: Upload / download
 
@@ -151,6 +180,7 @@ struct DriveClient: Sendable {
     /// server hashes the bytes itself; the name travels percent-encoded so
     /// umlauts survive the latin-1 header encoding.
     func upload(file: URL, name: String, folder: Int?) async throws {
+        if isDemo { return }
         guard let url = url("/files") else { throw URLError(.badURL) }
         var req = URLRequest(url: url, timeoutInterval: 3600)
         req.httpMethod = "PUT"
@@ -178,6 +208,7 @@ struct DriveClient: Sendable {
     /// Download into a per-hash temp dir named with the display name (QuickLook
     /// picks type + title from it). Cached by hash — a re-tap is instant.
     func download(_ f: DriveFile) async throws -> URL {
+        if isDemo { return try DemoStore.shared.driveDownload(f) }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("drive-\(f.hash)", isDirectory: true)
         let dest = dir.appendingPathComponent(f.name)

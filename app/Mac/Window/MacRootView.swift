@@ -22,7 +22,7 @@ struct MacRootView: View {
             }
         }
         .environment(window)
-        .task(id: session.config) { await model.start() }
+        .task(id: session.activeSessionKey) { await model.start() }
         .onOpenURL { url in
             // a link can come from any web page: it connects only once confirmed
             if let link = Session.connectLink(url) { model.connectLink = link }
@@ -64,7 +64,7 @@ struct MacRootView: View {
         .searchable(text: $window.search, placement: .toolbar,
                     prompt: window.sidebar?.searchesFiles == true ? "Search Files" : searchExample)
         .searchFocused($searchFocused)
-        .task(id: session.config) {
+        .task(id: session.activeSessionKey) {
             #if DEBUG
             // ATLAS_QUERY=... opens a debug build with that search
             if let q = ProcessInfo.processInfo.environment["ATLAS_QUERY"], window.search.isEmpty { window.search = q }

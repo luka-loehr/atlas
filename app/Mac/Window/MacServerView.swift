@@ -9,6 +9,7 @@ import AppKit
 struct MacServerView: View {
     @Environment(Session.self) private var session
     @Environment(AppModel.self) private var model
+    @Environment(MacWindowState.self) private var window
     @Environment(\.openWindow) private var openWindow
     @State private var machine = Machine.shared
     @State private var storage = StorageUse()
@@ -40,10 +41,16 @@ struct MacServerView: View {
             // curve or gliding number redrew whole sections on the CPU
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    if session.isDemoMode {
+                        demoBanner
+                    }
                     if session.isConnected {
                         // its own view: a new sample (twice a second) only
                         // updates this panel, not the whole page
                         ActivityPanel(machine: machine)
+                        if session.isDemoMode {
+                            s3Buckets
+                        }
                         drives
                         thisMac
                         services
@@ -61,13 +68,16 @@ struct MacServerView: View {
             .navigationSubtitle(statusText)
             .toolbar { toolbar }
         }
-        .task(id: session.config) {
-            guard let api = session.api else { return }
-            await machine.keepLive(api)
+        .task(id: session.activeSessionKey) {
+            if session.isDemoMode {
+                await machine.keepDemoLive()
+            } else if let api = session.api {
+                await machine.keepLive(api)
+            }
         }
         // services, the queue and the drives change while the page is open
-        .task(id: session.config) {
-            guard let api = session.api else { return }
+        .task(id: session.activeSessionKey) {
+            guard !session.isDemoMode, let api = session.api else { return }
             while !Task.isCancelled {
                 await machine.refresh(api)
                 await session.probe()
@@ -96,11 +106,85 @@ struct MacServerView: View {
     }
 
     private var statusText: String {
+        if session.isDemoMode { return "Demo Mode (Offline)" }
         switch session.reachability {
         case .online: "Online"
         case .offline: "Offline"
         case .unauthorized: "Token rejected"
         case .unknown: model.library.online ? "Online" : "Connecting…"
+        }
+    }
+
+    // MARK: - Demo Mode & S3 Buckets
+
+    private var demoBanner: some View {
+        Panel {
+            LabeledContent {
+                Button(session.hasSavedServer ? "Exit Demo & Return to Server" : "Exit Demo Mode") {
+                    session.exitDemoMode()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(OnboardingContent.oceanBlue)
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Demo Mode Active")
+                            .font(.body.weight(.medium))
+                        Text("Exploring offline sample photos, albums, semantic search, Drive files, and S3 buckets.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(OnboardingContent.oceanBlue)
+                }
+            }
+        } header: {
+            Text("Demo Mode")
+        } footer: {
+            Text("Your saved server address and keychain credentials are never modified while Demo Mode is active.")
+        }
+    }
+
+    private var s3Buckets: some View {
+        Panel {
+            ForEach(DemoStore.shared.s3Buckets) { bucket in
+                LabeledContent {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(bucket.bytes.fileSize).monospacedDigit()
+                            Text("\(bucket.objects.formatted()) objects · \(bucket.storageClass)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Button("Browse") {
+                            window.search = ""
+                            window.sidebar = .files
+                            window.filesPath = [
+                                DriveCrumb(id: 40, name: "S3 Buckets"),
+                                DriveCrumb(id: bucket.driveFolderID, name: bucket.id),
+                            ]
+                        }
+                    }
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(bucket.id)
+                            Text("\(bucket.endpoint) · \(bucket.region)\(bucket.versioning ? " · Versioned" : "")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "externaldrive.badge.icloud")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("S3 Buckets")
+        } footer: {
+            Text("Simulated S3-compatible object buckets available offline in Demo Mode.")
         }
     }
 
@@ -267,8 +351,17 @@ struct MacServerView: View {
                 LabeledContent("Address") { Text(session.base).textSelection(.enabled) }
                 if let info = session.info { LabeledContent("Time zone", value: info.timezone) }
                 LabeledContent("Library", value: model.library.assets.count == 1 ? "1 item" : "\(model.library.assets.count.formatted()) items")
-                LabeledContent("Access token") {
-                    Button("Disconnect…") { confirmDisconnect = true }
+                if session.isDemoMode {
+                    LabeledContent("Demo Mode") {
+                        Button("Exit Demo Mode") { session.exitDemoMode() }
+                    }
+                } else {
+                    LabeledContent("Demo Mode") {
+                        Button("Try Demo Mode") { session.enterDemoMode() }
+                    }
+                    LabeledContent("Access token") {
+                        Button("Disconnect…") { confirmDisconnect = true }
+                    }
                 }
             } else {
                 Text("Not connected. Connect in the main window, or open the link “atlas connect” prints.")
@@ -277,7 +370,9 @@ struct MacServerView: View {
         } header: {
             Text("Server")
         } footer: {
-            if session.isConnected {
+            if session.isDemoMode {
+                Text("Demo Mode runs completely offline. Your saved server settings and keychain credentials are untouched.").foregroundStyle(.secondary)
+            } else if session.isConnected {
                 Text("The access token is kept in your keychain on this Mac.").foregroundStyle(.secondary)
             }
         }
@@ -290,12 +385,13 @@ struct MacServerView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             Button("Terminal", systemImage: "apple.terminal") { openWindow(id: "terminal") }
                 .help("Open a shell on atlas")
+                .disabled(!session.isConnected || session.isDemoMode)
             Menu("Power", systemImage: "power") {
                 Button("Restart atlas…", systemImage: "arrow.clockwise") { Task { await ask(.restart) } }
                 Button("Shut Down atlas…", systemImage: "power") { Task { await ask(.shutdown) } }
             }
             .help("Restart or shut down atlas")
-            .disabled(!session.isConnected)
+            .disabled(!session.isConnected || session.isDemoMode)
         }
     }
 

@@ -62,6 +62,7 @@ final class SyncStatus {
 extension PhotoClient {
     /// atlas' jobs in progress by kind.
     func work() async throws -> [String: Int] {
-        try await get("/work")
+        if isDemo { return [:] }
+        return try await get("/work")
     }
 }
