@@ -49,17 +49,35 @@ profile cannot carry an App Group.
 No server address or token is compiled in. On first launch the app asks for
 both; `atlas connect` on the Mac prints an `atlas://connect?…` link that fills
 them in. The address lives in the app's preferences, the token in the
-keychain.
+keychain. First-time users and App Store reviewers can also tap **Try Demo**
+from onboarding (or toggle Demo Mode in Settings) to explore sample photos,
+albums, semantic search, Drive files, S3 buckets, and live simulated telemetry
+completely offline without modifying any saved server credentials.
 
-## Updates
+## Packaging & Updates
 
-The Mac app updates itself with [Sparkle](https://sparkle-project.org): once a
-day it reads `appcast.xml` from the latest GitHub release, downloads a newer
-version in the background and installs it when the app quits (Atlas › Check
-for Updates… does it at once). Development builds never update themselves.
-Every update is notarized by Apple and signed with the release key, whose
-public half is `SUPublicEDKey` in `Mac/Info.plist`;
-[`scripts/release-mac.sh`](../scripts/release-mac.sh) builds and publishes one.
+The Mac app ships as a compressed `.dmg` (with an `Applications` symlink and
+SHA-256 checksum) alongside a Sparkle `.zip` and `appcast.xml` for automatic
+updates. Once a day [Sparkle](https://sparkle-project.org) checks `appcast.xml`
+from the latest GitHub release and installs newer versions when the app quits
+(Atlas › Check for Updates… checks immediately). Development builds never
+update themselves. Every release is signed with Developer ID, notarized by
+Apple, and signed with the Sparkle EdDSA key whose public half is
+`SUPublicEDKey` in `Mac/Info.plist`.
+
+[`scripts/release-mac.sh`](../scripts/release-mac.sh) builds and publishes both
+`universal` (`arm64` + `x86_64`, default) and `arm64` packages:
+
+```bash
+# Signed, notarized universal .dmg + Sparkle .zip + SHA-256 + GitHub upload
+DEVELOPMENT_TEAM=<team> scripts/release-mac.sh v0.6.0
+
+# Local arm64 .dmg without notarization or upload
+DEVELOPMENT_TEAM=<team> scripts/release-mac.sh --arch arm64 --skip-notarize --skip-upload v0.6.0
+
+# Unsigned ad-hoc local .dmg smoke build
+scripts/release-mac.sh --adhoc --arch arm64 v0.6.0-local
+```
 
 ## Layout
 
