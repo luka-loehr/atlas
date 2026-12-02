@@ -40,28 +40,13 @@ const PANEL_BOTTOM: f32 = 40.0;
 const PANEL_ONE: f32 = 189.0;
 const PANEL_TWO: f32 = 258.0;
 
-/// The baked glass of each panel height, ready for resvg.
-fn glass() -> &'static [String; 2] {
-    static GLASS: OnceLock<[String; 2]> = OnceLock::new();
-    GLASS.get_or_init(|| {
-        [
-            include_str!("../../assets/glass/panel-189.svg"),
-            include_str!("../../assets/glass/panel-258.svg"),
-        ]
-        .map(for_resvg)
-    })
-}
-
-/// resvg 0.48 multiplies a displacement by feDisplacementMap's `scale`
-/// twice (`scale_coordinates` already includes it), so its square root
-/// gives the browser's displacement at our 1:1 scale.
-fn for_resvg(baked: &str) -> String {
-    let re =
-        regex::Regex::new(r#"(<feDisplacementMap[^>]*?\sscale=")([0-9.]+)""#).expect("pattern");
-    re.replace_all(baked, |c: &regex::Captures| {
-        format!(r#"{}{}""#, &c[1], c[2].parse::<f32>().unwrap_or(0.0).sqrt())
-    })
-    .into_owned()
+/// The baked glass of each panel height.
+fn glass() -> &'static [&'static str; 2] {
+    const GLASS: [&str; 2] = [
+        include_str!("../../assets/glass/panel-189.svg"),
+        include_str!("../../assets/glass/panel-258.svg"),
+    ];
+    &GLASS
 }
 
 // Inside the panel: padding, the text column, the icon on the right.
@@ -237,7 +222,9 @@ impl Font {
             esc(text)
         );
         usvg::Tree::from_str(&svg, &options())
-            .map(|t| t.root().abs_bounding_box().width())
+            .ok()
+            .and_then(|t| t.root().abs_bounding_box())
+            .map(|r| r.width())
             .unwrap_or(0.0)
     }
 }

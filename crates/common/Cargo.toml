@@ -10,7 +10,6 @@ description = "Shared pure-Rust wire types, validation, secret sealing and AWS S
 anyhow.workspace = true
 chrono.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 base64 = "0.23"
 md-5 = "0.11"
 ring = "0.17"
