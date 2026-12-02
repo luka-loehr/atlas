@@ -1,0 +1,27 @@
+{
+  "run_id": "20261201-102423-operations-delta-b62c0a7-atlas-delta-audit",
+  "track": "operations",
+  "scope": "delta-b62c0a7-share-caps-cover-backup-ops",
+  "targets": [
+    "crates/server/src/share/{remote.rs,og.rs,mod.rs}",
+    "share/src/{index.ts,store.ts} and share/wrangler.jsonc",
+    "scripts/agentbrain-backup/pull.sh, scripts/atlas/atlas-server.service, scripts/power/atlas-rtcwake",
+    "crates/ml/Cargo.toml and OpenAPI 3.1 schema"
+  ],
+  "agent": "atlas-delta-audit",
+  "model": "Gemini 4 Neon",
+  "session": "atlas-delta-audit@2026-12-01",
+  "tooling": "static code review, cargo fmt/clippy/test, share typecheck & vitest, OpenAPI parity check",
+  "status": "completed",
+  "started_at": "2026-12-01T10:00:00+00:00",
+  "ended_at": "2026-12-01T10:24:23+00:00",
+  "repo_state": "5c868be",
+  "environment": "local workspace check (cargo workspace + share vitest)",
+  "authorization_ref": "security-reviews/AUTHORIZATION.md#authorized-active-targets",
+  "host_lock": "not_needed",
+  "test_data": "synthetic unit and vitest fixtures cleaned automatically",
+  "cleanup": "checked",
+  "external_services": "none",
+  "register_status": "synced",
+  "redaction_status": "checked"
+}
