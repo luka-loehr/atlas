@@ -36,6 +36,7 @@ use crate::jobs::Outcome;
 use crate::{Worker, runtime};
 
 mod assign;
+pub mod child;
 mod engines;
 mod frames;
 mod store;

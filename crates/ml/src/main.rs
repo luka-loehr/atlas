@@ -46,6 +46,7 @@ pub struct Worker {
     pub cfg: Config,
     pub pool: deadpool_postgres::Pool,
     pub embedder: Embedder,
+    pub vision: vision::child::Runner,
 }
 
 #[tokio::main]
@@ -61,17 +62,32 @@ async fn main() -> Result<()> {
         }
         exit_now(if result.is_ok() { 0 } else { 1 });
     }
+    if args.first().map(String::as_str) == Some("vision-worker") {
+        let socket = args
+            .get(1)
+            .context("vision-worker requires a socket path argument")?;
+        runtime::init()?;
+        let pool = atlas_core::db::pool(4)?;
+        let worker = Arc::new(Worker {
+            embedder: Embedder::new(&cfg),
+            vision: vision::child::Runner::default(),
+            pool,
+            cfg,
+        });
+        let result = vision::child::serve(worker, std::path::Path::new(socket)).await;
+        if let Err(e) = &result {
+            tracing::error!("vision worker failed: {e:#}");
+        }
+        exit_now(if result.is_ok() { 0 } else { 1 });
+    }
     let pool = atlas_core::db::pool(4)?;
     let worker = Arc::new(Worker {
         embedder: Embedder::new(&cfg),
+        vision: vision::child::Runner::default(),
         pool,
         cfg,
     });
 
-    if let Err(e) = runtime::init() {
-        // the embeddings still run; the vision jobs fail visibly
-        tracing::error!("{e:#}");
-    }
     tokio::spawn(jobs::run(worker.clone()));
     tokio::spawn(grouping::run(worker.clone()));
     tokio::spawn(embedder::unload_when_idle(worker.clone()));
@@ -100,6 +116,7 @@ async fn main() -> Result<()> {
         })
         .await?;
     jobs::release(&worker).await;
+    worker.vision.unload().await;
     worker.embedder.unload().await;
     exit_now(0)
 }

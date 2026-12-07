@@ -23,7 +23,7 @@ use atlas_core::queue::{self, Job};
 use pgvector::Vector;
 use tokio::sync::Semaphore;
 
-use crate::{Worker, pixels, vision};
+use crate::{Worker, pixels};
 
 const NOT_READY: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(60);
@@ -143,25 +143,29 @@ async fn embeddings(worker: Arc<Worker>, parallel: usize, running: Running) {
 async fn vision_loop(worker: Arc<Worker>, running: Running) {
     let name = worker_name("faces");
     let mut notifications = atlas_core::db::listen(&["atlas_jobs"]);
-    let engines: vision::Shared = Arc::default();
     let slots = Arc::new(Semaphore::new(worker.cfg.vision_jobs));
+    let last_active = Arc::new(Mutex::new(Instant::now()));
     loop {
         let slot = slots.clone().acquire_owned().await.expect("semaphore open");
         let Some(job) = next_job(&worker, &name, queue::FACES, &mut notifications).await else {
-            // nothing to do: once every job in hand is finished, the models'
-            // memory (GPU and RAM) goes back
             drop(slot);
-            if slots.available_permits() == worker.cfg.vision_jobs {
-                *engines.lock().unwrap_or_else(|e| e.into_inner()) = vision::Loaded::default();
+            let idle_for = last_active.lock().unwrap().elapsed();
+            if slots.available_permits() == worker.cfg.vision_jobs
+                && idle_for >= worker.cfg.idle
+                && worker.vision.is_running().await
+            {
+                worker.vision.unload().await;
             }
             continue;
         };
+        *last_active.lock().unwrap() = Instant::now();
         running.lock().unwrap().insert(job.id);
-        let (worker, running, engines) = (worker.clone(), running.clone(), engines.clone());
+        let (worker, running, last_active) = (worker.clone(), running.clone(), last_active.clone());
         tokio::spawn(async move {
             let started = Instant::now();
-            let result = vision::run(&worker, &engines, &job.owner_id).await;
+            let result = worker.vision.run(&job.owner_id).await;
             settle(&worker, &job, result, started).await;
+            *last_active.lock().unwrap() = Instant::now();
             running.lock().unwrap().remove(&job.id);
             drop(slot);
         });
