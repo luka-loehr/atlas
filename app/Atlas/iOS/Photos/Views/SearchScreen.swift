@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SearchScreen: View {
     var library: Library
+    @Binding var linkedSearch: SearchLink?
     @State private var query = ""
     @State private var result = PhotoClient.SearchResult()
     @State private var searching = false
@@ -9,6 +10,8 @@ struct SearchScreen: View {
     @State private var revision = 0
     /// From the library: its top people, place and this year.
     @State private var example = SearchExample.placeholder
+    /// Avoids double-running when a deep link sets `query` and fires immediately.
+    @State private var lastLinkedQuery: String?
 
     var body: some View {
         NavigationStack {
@@ -69,8 +72,27 @@ struct SearchScreen: View {
             await library.client.warmSearch()
         }
         .onChange(of: query) { old, q in
+            if let linked = lastLinkedQuery, linked == q {
+                lastLinkedQuery = nil
+                return
+            }
             if old.isEmpty, !q.isEmpty { Task { await library.client.warmSearch() } }
             Task { await run(q) }
+        }
+        .task(id: linkedSearch) {
+            guard let pending = linkedSearch else { return }
+            linkedSearch = nil
+            let term = pending.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { return }
+            lastLinkedQuery = term
+            query = term
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            // Cold launch: wait briefly for RootView to attach library.host before searching
+            for _ in 0..<50 where library.host.isEmpty {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            await run(term, immediate: true)
+            if lastLinkedQuery == term { lastLinkedQuery = nil }
         }
     }
 
@@ -81,12 +103,14 @@ struct SearchScreen: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    private func run(_ q: String) async {
+    private func run(_ q: String, immediate: Bool = false) async {
         let term = q.trimmingCharacters(in: .whitespaces)
         guard term.count >= 2 else { result = PhotoClient.SearchResult(); searching = false; return }
         searching = true
-        try? await Task.sleep(for: .milliseconds(250))   // debounce
-        guard term == query.trimmingCharacters(in: .whitespaces) else { return }
+        if !immediate {
+            try? await Task.sleep(for: .milliseconds(250))   // debounce
+            guard term == query.trimmingCharacters(in: .whitespaces) else { return }
+        }
         let found = (try? await library.client.search(term)) ?? PhotoClient.SearchResult()
         guard term == query.trimmingCharacters(in: .whitespaces) else { return }
         result = found

@@ -58,6 +58,16 @@ struct MacPhotoBrowser: View {
                 inspector.inspectorColumnWidth(min: 260, ideal: 300, max: 420)
             }
             .focusedSceneValue(\.photoActions, gated ? nil : actions(for: targetIDs))
+            .task(id: window.pendingPhotoID) {
+                guard source == .library, let id = window.pendingPhotoID else { return }
+                for _ in 0..<50 where shown.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                if shown.contains(where: { $0.id == id }) {
+                    viewing = id
+                }
+                window.pendingPhotoID = nil
+            }
             .task(id: source) { await load() }
             .onChange(of: library.revision) { if source == .library { syncInspector() } }
             .onChange(of: selection) { syncInspector() }

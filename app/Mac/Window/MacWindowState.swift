@@ -75,6 +75,8 @@ final class MacWindowState {
     /// What the File menu's Upload and New Folder do in the folder shown.
     var upload: (() -> Void)?
     var newFolder: (() -> Void)?
+    /// A photo requested via `atlas://photo/<id>` deep link.
+    var pendingPhotoID: String?
 
     func open(_ person: Person) {
         search = ""

@@ -25,7 +25,39 @@ struct MacRootView: View {
         .task(id: session.activeSessionKey) { await model.start() }
         .onOpenURL { url in
             // a link can come from any web page: it connects only once confirmed
-            if let link = Session.connectLink(url) { model.connectLink = link }
+            if let link = Session.connectLink(url) {
+                model.connectLink = link
+                return
+            }
+            guard session.isConnected, url.scheme == "atlas" else { return }
+            let parts = url.pathComponents.filter { $0 != "/" }
+            switch url.host() {
+            case "search":
+                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "q" }?.value?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? parts.first?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? ""
+                if window.sidebar?.searchesFiles == true {
+                    window.sidebar = .library
+                }
+                if !q.isEmpty {
+                    window.search = q
+                } else {
+                    searchFocused = true
+                }
+            case "photo":
+                guard let id = parts.first, !id.isEmpty else { return }
+                window.search = ""
+                window.sidebar = .library
+                window.pendingPhotoID = id
+            case "album":
+                guard let id = parts.first.flatMap({ Int($0) }) else { return }
+                window.search = ""
+                window.sidebar = .album(id)
+            default:
+                break
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .atlasNewWindow)) { _ in openWindow(id: "main") }
         .alert("Connect to \(model.connectLink?.host ?? "")?",

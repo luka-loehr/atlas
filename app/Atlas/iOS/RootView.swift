@@ -20,9 +20,10 @@ struct RootView: View {
     @State private var linkError: String?
     /// A connect link waiting for the owner's yes.
     @State private var connectLink: Session.ConnectLink?
-    /// An album or a photo a link asked for (the Album widget).
+    /// An album, photo, or search a link asked for.
     @State private var albumLink: Int?
     @State private var linkedPhoto: LinkedPhoto?
+    @State private var searchLink: SearchLink?
 
     var body: some View {
         Group {
@@ -47,7 +48,7 @@ struct RootView: View {
                         if searchFrom == "drive" {
                             DriveScreen(library: library, searchMode: true)
                         } else {
-                            SearchScreen(library: library)
+                            SearchScreen(library: library, linkedSearch: $searchLink)
                         }
                     }
                 }
@@ -55,7 +56,7 @@ struct RootView: View {
                 // choosing Search opens its field, the system's way (as Photos)
                 .tabViewSearchActivation(Self.searchActivation)
                 .onChange(of: tab) { old, new in
-                    if new == "search", old != "search" { searchFrom = old }
+                    if new == "search", old != "search", searchLink == nil { searchFrom = old }
                 }
             } else {
                 ConnectScreen()
@@ -171,11 +172,19 @@ struct RootView: View {
 extension RootView {
     /// atlas://photo/<id>?album=<key> opens the photo in the viewer, among
     /// the album's photos (or the library's); atlas://album/<id> opens the
-    /// album; atlas://open just the app.
+    /// album; atlas://search?q=<query> opens Search and runs the query;
+    /// atlas://open opens the app.
     fileprivate func open(_ link: WidgetLink) {
         switch link {
         case .open:
             break
+        case .search(let query):
+            linkedPhoto = nil
+            searchFrom = "photos"
+            tab = "search"
+            if !query.isEmpty {
+                searchLink = SearchLink(query: query)
+            }
         case .album(let id):
             linkedPhoto = nil
             tab = "albums"
@@ -202,11 +211,12 @@ extension RootView {
     }
 }
 
-/// What a link from the Album widget asks for.
+/// What a link from the Album widget or another app asks for.
 enum WidgetLink {
     case open
     case album(Int)
     case photo(String, album: Int?)
+    case search(String)
 
     init?(_ url: URL) {
         guard url.scheme == "atlas" else { return nil }
@@ -222,10 +232,22 @@ enum WidgetLink {
             let key = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "album" }?.value
             self = .photo(id, album: key.flatMap(WidgetData.albumID(of:)))
+        case "search":
+            let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "q" }?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? parts.first?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? ""
+            self = .search(q)
         default:
             return nil
         }
     }
+}
+
+struct SearchLink: Equatable {
+    let id = UUID()
+    let query: String
 }
 
 struct LinkedPhoto: Identifiable {
