@@ -425,7 +425,7 @@ final class DemoStore: @unchecked Sendable {
     func emptyPhotoTrash() {
         lock.withLock {
             let trashed = Set(photos.filter(\.trashed).map(\.id))
-            photos.removeAll(\.trashed)
+            photos.removeAll(where: \.trashed)
             for i in albums.indices { albums[i].assetIDs.removeAll { trashed.contains($0) } }
         }
     }
@@ -805,7 +805,7 @@ final class DemoStore: @unchecked Sendable {
     }
 
     func driveEmptyTrash() {
-        lock.withLock { driveFiles.removeAll(\.trashed) }
+        lock.withLock { driveFiles.removeAll(where: \.trashed) }
     }
 
     func driveDownload(_ file: DriveFile) throws -> URL {
