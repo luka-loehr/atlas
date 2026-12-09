@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod handlers;
 pub mod ratelimit;
+pub mod sso;
 
 use std::collections::BTreeMap;
 
@@ -28,6 +29,17 @@ use ratelimit::RateLimiter;
 pub struct IamState {
     pub cache: KeyCache,
     pub limiter: RateLimiter,
+    pub sso: sso::SsoVerifier,
+}
+
+impl IamState {
+    pub fn new(cfg: &crate::Config) -> Self {
+        Self {
+            cache: KeyCache::default(),
+            limiter: RateLimiter::default(),
+            sso: sso::SsoVerifier::from_config(cfg.sso.as_ref()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -322,6 +334,34 @@ async fn authenticate_token_string(
             return Err(ApiError::Unauthorized);
         }
         return finalize_key_principal(app, &key).await;
+    }
+    // Optional EdDSA JWT SSO check (e.g. Bots service token -> read-only media/thumb access)
+    if app.iam.sso.is_enabled()
+        && let Some(sub) = app.iam.sso.verify_jwt(token, now).await
+    {
+        let limiter_id = format!("sso:{sub}");
+        let decision = app.iam.limiter.check(
+            &limiter_id,
+            app.cfg.default_key_rps,
+            app.cfg.default_key_burst,
+        );
+        if !decision.allowed {
+            return Err(ApiError::RateLimited {
+                retry_after: decision.retry_after_secs,
+                limit: decision.limit,
+            });
+        }
+        let principal = Principal {
+            account_id: limiter_id.clone(),
+            role: AccountRole::Service,
+            key_id: Some(limiter_id),
+            access_key_id: None,
+            scopes: vec!["read".into(), "media:search".into()],
+            buckets: vec!["media".into()],
+            quota_bytes: None,
+            is_master: false,
+        };
+        return Ok((principal, Some((decision.limit, decision.remaining))));
     }
     Err(ApiError::Unauthorized)
 }

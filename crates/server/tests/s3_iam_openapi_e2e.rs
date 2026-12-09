@@ -147,6 +147,7 @@ async fn spawn_test_server() -> Option<TestHarness> {
         s3_region: "us-east-1".into(),
         default_key_rps: 200,
         default_key_burst: 400,
+        sso: None,
     };
 
     let app: AppState = Arc::new(App {

@@ -102,7 +102,7 @@ async fn serve(pool: Pool) -> Result<()> {
     }
 
     let app: AppState = Arc::new(App {
-        iam: iam::IamState::default(),
+        iam: iam::IamState::new(&cfg),
         ml: photos::search::Ml::new(&cfg),
         metrics: system::metrics::Sampler::start(&cfg),
         timeline: photos::timeline::Cache::default(),

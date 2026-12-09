@@ -50,6 +50,17 @@ pub struct Config {
     /// ATLAS_DEFAULT_KEY_RPS / ATLAS_DEFAULT_KEY_BURST: default per-key rate limit (defaults 200 rps, 400 burst).
     pub default_key_rps: u32,
     pub default_key_burst: u32,
+    /// Optional EdDSA JWT SSO config (`ATLAS_SSO_JWKS_URL`, `ATLAS_SSO_ISSUER`,
+    /// `ATLAS_SSO_AUDIENCE`, `ATLAS_SSO_ALLOWED_SUBS`). Disabled unless all are set.
+    pub sso: Option<SsoConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SsoConfig {
+    pub jwks_url: String,
+    pub issuer: String,
+    pub audience: String,
+    pub allowed_subs: Vec<String>,
 }
 
 impl Config {
@@ -107,6 +118,7 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .filter(|&v| v > 0)
                 .unwrap_or(400),
+            sso: sso_from_env(),
         })
     }
 
@@ -172,4 +184,32 @@ fn timezone() -> Result<Tz> {
             bail!("ATLAS_TZ: unknown timezone {name:?} (expected an IANA name like Europe/Berlin)")
         }
     }
+}
+
+fn sso_from_env() -> Option<SsoConfig> {
+    let jwks_url = env("ATLAS_SSO_JWKS_URL")
+        .map(|v| v.trim().to_string())
+        .filter(|v| v.starts_with("https://") || v.starts_with("http://"))?;
+    let issuer = env("ATLAS_SSO_ISSUER")
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())?;
+    let audience = env("ATLAS_SSO_AUDIENCE")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "atlas".into());
+    let allowed_subs: Vec<String> = env("ATLAS_SSO_ALLOWED_SUBS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if allowed_subs.is_empty() {
+        return None;
+    }
+    Some(SsoConfig {
+        jwks_url,
+        issuer,
+        audience,
+        allowed_subs,
+    })
 }

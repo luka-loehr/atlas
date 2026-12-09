@@ -238,6 +238,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "reverse_geocoder",
+ "ring",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
