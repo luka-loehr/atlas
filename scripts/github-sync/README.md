@@ -62,8 +62,13 @@ file and the weekly report.
   so one stalled repo cannot eat the hour;
 - stale `.git/*.lock` files from a killed run are removed at the start (safe:
   the shared lock means no other git runs there);
-- an idle repo is not touched at all (no `FETCH_HEAD`, checkout only when
-  something differs), so an hour without pushes adds no snapshot;
+- an idle repo whose API `pushed_at` and `default_branch` match the previous
+  verified sync is skipped without spawning `git` (and re-verified in full once
+  every 24 h on a staggered schedule so tag-only or branch-delete updates still
+  land); changed or due repos fetch in parallel (`GITHUB_SYNC_JOBS`, default 6).
+  No `FETCH_HEAD` is written and cache state stays in `/var/lib/atlas-github-sync`,
+  so an hour without pushes changes zero files under `/srv/bulk/github` and adds
+  no backup snapshot;
 - a failed repo is retried next hour; the run fails and mails, and the hourly
   check keeps mailing while `failed` is not empty.
 
