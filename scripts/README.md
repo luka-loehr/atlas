@@ -38,6 +38,7 @@ any change to their scripts.
 | [`power/`](power/) | Host power units: keep Wake-on-LAN armed on the NIC, make the Intel RAPL energy counters readable so atlas-server can report CPU power, and the daily schedule (RTC wake at 10:00, power-off at 22:00) |
 | [`power-button/`](power-button/) | Clean shutdown on three fast presses of the physical power button — logind is told to ignore the key and a small root daemon owns the gesture, because the firmware wins any long-press race |
 | [`proxy/`](proxy/) | Host side of `atlas dev --public`: persistent Caddy + named Cloudflare Tunnel units behind the stable `*.your-domain.com` dev subdomains, with the one-time Cloudflare bootstrap (`setup.sh`) |
+| [`motd/`](motd/) | Fast (`<100 ms`), four-line SSH login summary (`atlas-status` + `/etc/update-motd.d/00-atlas`, with `--plain` and `--json`) covering CPU/GPU temps, RAM/zram/PSI, mounts + backup snapshots, services and pending reboots |
 | [`lib/`](lib/) | `install-unit.sh`, the helper the `install.sh` scripts source to fill the installing user and home into a unit |
 | `takeout-transfer.sh` | Mac-side: watches `~/Downloads` and moves finished Google Takeout zip parts to the server |
 | `cargo-dev-profile.sh` | Mac/server one-shot: sets `debug = "line-tables-only"` for dev/test builds machine-wide, refusing to land while any build is live |
