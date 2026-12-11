@@ -55,12 +55,16 @@ after adding either of the two later.
 <dest>/held/                       archives stopped by the shrink brake
 ```
 
-Each archive is one gzipped JSON document (format `agentbrain-backup/1`) with
-every project, memory, relation, memory version, task, task event and activity
-row, plus the account's sign-in rows (passkeys, the encrypted authenticator
-secret, token hashes), so a restore brings back the account and every agent's
-token too. Treat the files like the brain itself: they are `0640` to the
-`atlas-agentbrain` user, in a `0750` directory.
+Each archive is one gzipped JSON document (format `agentbrain-backup/1` or
+`agentbrain-e2ee-backup/1`) with every project, memory, relation, memory
+version, task, task event and activity row (or encrypted E2EE vault envelopes,
+wrappers, scope keys, checkpoints and agent manifests), plus the account's
+sign-in rows (passkeys, the encrypted authenticator secret, token hashes), so a
+restore brings back the account and every agent's token too. Vaults larger than
+the server's single-shot 48 MiB response ceiling (such as large Post-Quantum
+E2EE vaults) are pulled automatically in verified pages and stream-assembled
+into the same single `.json.gz` archive. Treat the files like the brain itself:
+they are `0640` to the `atlas-agentbrain` user, in a `0750` directory.
 
 With the bulk backup, the snapshots on the backup disk add the versions in
 between:
@@ -98,7 +102,7 @@ sudo systemctl start atlas-agentbrain-backup.service
 
 | Path | What it is |
 |---|---|
-| `pull.sh` | downloads `GET /archive` with the backup key, verifies it, applies the shrink brake, writes `latest` and the day's file, status in `/var/lib/atlas-agentbrain-backup/status.json` |
+| `pull.sh` | downloads `GET /archive` (falling back automatically to paginated `?after_sync_seq=&limit=` pulls on HTTP 413) with the backup key, verifies checksums, gzip integrity and counts, applies the shrink brake, writes `latest` and the day's file, status in `/var/lib/atlas-agentbrain-backup/status.json` |
 | `atlas-agentbrain-backup.service` | oneshot as the system user `atlas-agentbrain`: no /home, writes only the destination, no capabilities; the key comes in via `LoadCredential=` and reaches curl through a process substitution, never argv or the environment |
 | `atlas-agentbrain-backup.timer` | hourly, `Persistent`; used only when the bulk backup is not installed |
 | `install.sh` | creates the user and the destination, installs the script and the unit, then hooks it into the bulk backup or enables the timer |
