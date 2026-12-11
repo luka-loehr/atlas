@@ -106,6 +106,9 @@ impl Embedder {
             &cfg.device,
             "--n-gpu-layers",
             "999",
+            // every layer lives in VRAM; skip mmap so host page cache is not held
+            "--load-mode",
+            "none",
             "--ctx-size",
             &context,
             "--batch-size",
