@@ -14,17 +14,22 @@ if [ ! -f /etc/atlas/motd.env ]; then
   sudo install -o root -g root -m 0644 motd.env.example /etc/atlas/motd.env
 fi
 
-sudo install -o root -g root -m 0755 status.sh /usr/local/bin/atlas-status
-
 if [ -d /etc/update-motd.d ]; then
+  sudo rm -f /etc/update-motd.d/00-atlas
   if [ "$keep_stock" = 0 ]; then
     if [ -f /etc/default/motd-news ]; then
       sudo sed -i 's/^ENABLED=.*/ENABLED=0/' /etc/default/motd-news
     fi
     sudo systemctl disable --now motd-news.timer 2>/dev/null || true
-    sudo chmod -x /etc/update-motd.d/* 2>/dev/null || true
+    for f in /etc/update-motd.d/*; do
+      [ -e "$f" ] && [ ! -L "$f" ] && sudo chmod -x "$f" 2>/dev/null || true
+    done
     sudo rm -f /etc/motd /run/motd.dynamic 2>/dev/null || true
   fi
+fi
+
+sudo install -o root -g root -m 0755 status.sh /usr/local/bin/atlas-status
+if [ -d /etc/update-motd.d ]; then
   sudo ln -sf /usr/local/bin/atlas-status /etc/update-motd.d/00-atlas
 fi
 
