@@ -2,16 +2,22 @@
 
 All notable changes to Atlas are documented in this file.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-11
 
 ### Added
+- Compact four-line SSH login status banner and CLI (`scripts/motd` / `atlas-status`, supporting `--plain` and `--json`) reporting CPU/GPU temps, RAM/zram/PSI, mounts and backup snapshots, systemd/port health, optional VM counts, and pending kernel reboots in `<100 ms`.
+- Incremental + parallel hourly GitHub mirror (`scripts/github-sync`): skips unchanged repositories via API `pushed_at` + `default_branch` state (with staggered 24-hour full re-verification) and fetches changed repositories in parallel (`GITHUB_SYNC_JOBS`, default 6) without touching idle working trees.
+- Offline App Store Demo Mode (`Try Demo`) across iOS, iPadOS, and macOS with realistic sample photos, albums, semantic search, Drive files, and S3 buckets without touching real server credentials.
+- `atlas://search?q=...` deep link handling on iOS and macOS, plus `atlas://photo/<id>` on macOS.
+- Optional EdDSA JWT SSO authentication in `atlas-server` verified against a cached JWKS endpoint (`ATLAS_SSO_JWKS_URL`, `ATLAS_SSO_ISSUER`, `ATLAS_SSO_AUDIENCE`, `ATLAS_SSO_ALLOWED_SUBS`).
+- Password-protected share link cover toggle (`show_cover`, `cover_asset_id`) and photo rotation API across server, Postgres schema, and SwiftUI app.
 - Hard software-enforced daily R2/Worker spend caps (`<$10/mo` ceiling) in `atlas-server` (`crates/server/src/share/remote.rs`) and Cloudflare Worker rate limits + bounded cron sweep in `atlas-share` (`share/`).
-- Password-protected share link cover toggle (`show_cover`, `cover_asset_id`) across server, Postgres schema, and SwiftUI app.
-- Expanded open-source `README.md` with architecture overview, comparison matrix, CLI/S3 quick start, and AI-agent docs links.
+- Hardened `scripts/release-mac.sh` for universal and `arm64` DMG packaging alongside Sparkle `appcast.xml`.
 
-### Fixed
-- `atlas-server.service` now waits for `/srv/bulk` (`RequiresMountsFor=/srv/bulk`) before starting on boot.
-- `atlas-agentbrain-backup` now validates `agentbrain-e2ee-backup/1` envelope counts (`.e2ee_envelopes`).
+### Changed & Fixed
+- `atlas-ml` now passes `--load-mode none` to `llama-server` (`crates/ml/src/embedder/mod.rs`) so all embedding layers load directly into GPU VRAM without pinning a multi-gigabyte `mmap` file cache in host memory, and isolates vision ONNX sessions in an on-demand worker process (`ort` `2.0.0-rc.15`).
+- `atlas-server.service` waits for `/srv/bulk` (`RequiresMountsFor=/srv/bulk`) before starting on boot.
+- `atlas-agentbrain-backup` validates `agentbrain-e2ee-backup/1` envelope counts (`.e2ee_envelopes`).
 - Power management `atlas-rtcwake` weekday/weekend auto-boot schedule (`06:30` weekdays, `08:00` weekends).
 
 ## [0.6.0] - 2026-11-27
@@ -19,7 +25,7 @@ All notable changes to Atlas are documented in this file.
 ### Added
 - Full AWS S3 wire protocol at `/s3` (`ListObjectsV2`, streaming `Range` `206`, Multipart Uploads, `CopyObject`, batch `DeleteObjects`, SigV4 headers & presigned URLs) and native `/v1/buckets/*` REST API.
 - Unified `media` and `files` buckets bidirectionally synced with Photos and Drive alongside custom buckets.
-- Multi-account IAM (`admin`, `member`, `service`), `ATLK…`/`atls_…` keypairs sealed at rest with AES-256-GCM (HKDF-SHA256), per-bucket allowlists, granular scopes, instant revocation, and sharded per-key token-bucket rate limits.
+- Multi-account IAM (`admin`, `member`, `service`), `ATLK...`/`atls_...` keypairs sealed at rest with AES-256-GCM (HKDF-SHA256), per-bucket allowlists, granular scopes, instant revocation, and sharded per-key token-bucket rate limits.
 - Developer Media Search API (`/v1/media/search`, `/v1/media/similar/{id}`) and code-generated OpenAPI 3.1 schema (`/openapi.json`).
 - Revamped standalone `atlas` CLI (`auth`, `buckets`, `files`, `photos`, `keys`, `accounts`, `openapi`) working over HTTP without SSH.
 - Native SwiftUI onboarding animations and unified iOS/iPadOS/macOS app updates.

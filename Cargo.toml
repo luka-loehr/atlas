@@ -6,7 +6,7 @@ members = ["crates/common", "crates/core", "crates/server", "crates/ml", "crates
 default-members = ["crates/common", "crates/server", "crates/cli"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/luka-loehr/atlas"

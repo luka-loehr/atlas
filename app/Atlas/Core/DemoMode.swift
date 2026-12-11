@@ -47,7 +47,7 @@ final class DemoStore: @unchecked Sendable {
     static var serverInfo: Session.ServerInfo {
         Session.ServerInfo(
             name: "atlas",
-            version: "0.6.0",
+            version: "0.6.1",
             hostname: "atlas-demo",
             timezone: TimeZone.current.identifier
         )
@@ -846,7 +846,7 @@ final class DemoStore: @unchecked Sendable {
     static func systemSnapshot() -> SystemSnapshot {
         SystemSnapshot(
             hostname: "atlas-demo",
-            version: "0.6.0",
+            version: "0.6.1",
             os: "Ubuntu 24.04.2 LTS",
             kernel: "6.8.0-55-generic",
             uptime_s: 14 * 86400 + 6 * 3600 + 42 * 60,

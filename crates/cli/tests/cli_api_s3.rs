@@ -1600,7 +1600,7 @@ async fn iam_keys_accounts_openapi_and_compat_flags() {
     // Backward-compatible flags
     let out = run_atlas(&["--version"], &[], None);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("atlas 0.6.0"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("atlas 0.6.1"));
 
     let out = run_atlas(&["--help"], &[], None);
     assert!(out.status.success());
