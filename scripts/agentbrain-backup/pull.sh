@@ -77,13 +77,20 @@ error_snippet() {
   tr -cd '[:print:]' <"$body_file" | head -c 240
 }
 
-# Try single-shot GET /archive first (up to 3 attempts on 409 archive_changed).
+prev=$(jq -r '.nodes // 0' "$STATE_DIR/status.json" 2>/dev/null || echo 0)
+
+# Skip the guaranteed-413 single-shot probe once the vault already exceeds one page,
+# so hourly pulls consume only 1 d1_archives quota unit instead of 2.
 http_code="000"
-for _ in 1 2 3; do
-  http_code=$(fetch_url "$URL/archive" "$hdr" "$tmp")
-  [ "$http_code" = "409" ] || break
-  sleep 2
-done
+if [ "$prev" -ge "$PAGE_LIMIT" ]; then
+  http_code="413"
+else
+  for _ in 1 2 3; do
+    http_code=$(fetch_url "$URL/archive" "$hdr" "$tmp")
+    [ "$http_code" = "409" ] || break
+    sleep 2
+  done
+fi
 
 if [ "$http_code" = "200" ]; then
   want=$(header_from "$hdr" x-agentbrain-sha256)
@@ -283,7 +290,6 @@ fi
 bytes=$(stat -c %s "$tmp")
 chmod 0640 "$tmp"
 
-prev=$(jq -r '.nodes // 0' "$STATE_DIR/status.json" 2>/dev/null || echo 0)
 if [ "$prev" -ge "$MIN_COMPARE" ] && [ $((nodes * 100)) -lt $((prev * MIN_KEEP_PCT)) ]; then
   if [ -e "$STATE_DIR/accept-shrink" ]; then
     log "memories dropped from $prev to $nodes; accepted (accept-shrink)"
