@@ -61,12 +61,20 @@ header_from() {
 # Returns the 3-digit HTTP status code on stdout (000 on transport failure).
 fetch_url() {
   local target=$1 hdr_out=$2 body_out=$3 code=""
-  code=$(curl -sS --max-time 600 --connect-timeout 30 --retry 4 --retry-delay 10 \
+  code=$(curl -sS --max-time 300 --connect-timeout 30 \
+    --speed-limit 1024 --speed-time 60 \
+    --retry 4 --retry-delay 10 --retry-max-time 60 \
     -w '%{http_code}' \
     -H @<(printf 'Authorization: Bearer %s\n' "$(<"$KEY_FILE")") \
     -H 'Accept: application/gzip' \
     -D "$hdr_out" -o "$body_out" "$target") || code="000"
   printf '%s' "$code"
+}
+
+error_snippet() {
+  local body_file=$1
+  [ -s "$body_file" ] || return 0
+  tr -cd '[:print:]' <"$body_file" | head -c 240
 }
 
 # Try single-shot GET /archive first (up to 3 attempts on 409 archive_changed).
@@ -130,7 +138,8 @@ elif [ "$http_code" = "413" ]; then
         sleep 2
         continue
       else
-        die "paginated download failed at after_sync_seq=$cursor limit=$limit (HTTP $pcode)"
+        msg=$(error_snippet "$page_file")
+        die "paginated download failed at after_sync_seq=$cursor limit=$limit (HTTP $pcode${msg:+: $msg})"
       fi
     done
 
@@ -267,7 +276,8 @@ PY
   IFS=$'\t' read -r _fmt nodes edges versions exported got <<<"$assembled"
   [ -n "$got" ] && [ -n "$nodes" ] || die "incomplete paginated assembly metadata"
 else
-  die "download failed (HTTP $http_code)"
+  msg=$(error_snippet "$tmp")
+  die "download failed (HTTP $http_code${msg:+: $msg})"
 fi
 
 bytes=$(stat -c %s "$tmp")
