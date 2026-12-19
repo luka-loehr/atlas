@@ -2,29 +2,42 @@
 //! their regions and countries (in German and English), albums.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::RwLock;
 
-use super::parse::{Album, Lexicon, Person, PlaceName, fold};
+use super::parse::{Album, Lexicon, Person, PlaceName, fold, tok_eq};
 use crate::ApiResult;
 
 const LEXICON_TTL: Duration = Duration::from_secs(30);
 
-type CachedLexicon = RwLock<Option<(Instant, Arc<Lexicon>)>>;
+type CachedLexicon = RwLock<Option<(u64, Instant, Arc<Lexicon>)>>;
+
+static CACHE_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn cache() -> &'static CachedLexicon {
     static CACHE: OnceLock<CachedLexicon> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(None))
 }
 
+/// Drop the cached lexicon after a person/album mutation so new names are
+/// immediately searchable without racing an in-flight DB load.
+pub(crate) async fn invalidate() {
+    CACHE_GEN.fetch_add(1, Ordering::AcqRel);
+    let mut guard = cache().write().await;
+    *guard = None;
+}
+
 /// The lexicon, cached for [`LEXICON_TTL`] so repeated searches avoid
 /// reloading every person, place and album from Postgres.
 pub(super) async fn cached(pool: &deadpool_postgres::Pool) -> ApiResult<Arc<Lexicon>> {
+    let epoch = CACHE_GEN.load(Ordering::Acquire);
     {
         let guard = cache().read().await;
-        if let Some((at, lex)) = guard.as_ref()
+        if let Some((cached_epoch, at, lex)) = guard.as_ref()
+            && *cached_epoch == epoch
             && at.elapsed() < LEXICON_TTL
         {
             return Ok(lex.clone());
@@ -34,7 +47,9 @@ pub(super) async fn cached(pool: &deadpool_postgres::Pool) -> ApiResult<Arc<Lexi
     let fresh = Arc::new(lexicon(&c).await?);
     drop(c);
     let mut guard = cache().write().await;
-    *guard = Some((Instant::now(), fresh.clone()));
+    if CACHE_GEN.load(Ordering::Acquire) == epoch {
+        *guard = Some((epoch, Instant::now(), fresh.clone()));
+    }
     Ok(fresh)
 }
 
@@ -122,12 +137,15 @@ fn capitalized(name: &str) -> String {
 }
 
 /// ISO 3166 alpha-2 code for a country named in German or English, so
-/// "Kroatien" and "Croatia" both find places stored with cc = 'HR'.
+/// "Kroatien", "Croatia", "Österreich", and "Oesterreich" all resolve.
 pub(super) fn country_code(term: &str) -> Option<&'static str> {
-    let needle = term.trim().to_lowercase();
+    let needle = fold(term.trim());
+    if needle.is_empty() {
+        return None;
+    }
     COUNTRIES
         .iter()
-        .find(|(_, names)| names.contains(&needle.as_str()))
+        .find(|(_, names)| names.iter().any(|n| tok_eq(&fold(n), &needle)))
         .map(|(code, _)| *code)
 }
 

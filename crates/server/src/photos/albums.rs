@@ -72,6 +72,7 @@ pub async fn create(State(app): State<AppState>, Json(b): Json<Title>) -> ApiRes
             &[&title],
         )
         .await?;
+    crate::photos::search::invalidate_lexicon().await;
     Ok(Json(json!({ "id": row.get::<_, i64>(0), "title": title })))
 }
 
@@ -126,6 +127,7 @@ pub async fn rename(
         return Err(ApiError::NotFound);
     }
     follow(&app, id).await;
+    crate::photos::search::invalidate_lexicon().await;
     Ok(Json(json!({ "id": id, "title": title })))
 }
 
@@ -138,6 +140,9 @@ pub async fn remove(State(app): State<AppState>, Path(id): Path<i64>) -> ApiResu
     let n = c
         .execute("DELETE FROM albums WHERE id = $1", &[&id])
         .await?;
+    if n > 0 {
+        crate::photos::search::invalidate_lexicon().await;
+    }
     Ok(Json(json!({ "deleted": n })))
 }
 

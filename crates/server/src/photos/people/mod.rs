@@ -153,6 +153,9 @@ pub async fn update(
             )
             .await?;
     }
+    if updated > 0 {
+        crate::photos::search::invalidate_lexicon().await;
+    }
     Ok(Json(json!({ "updated": updated })))
 }
 
@@ -176,7 +179,7 @@ pub async fn merge(
     let tx = c.transaction().await?;
     let both = tx
         .query(
-            "SELECT id, kind, cover_face_id FROM persons
+            "SELECT id, kind, cover_face_id, display_name, coalesce(is_me, false) FROM persons
              WHERE id = ANY($1) AND merged_into IS NULL
              ORDER BY id FOR UPDATE",
             &[&vec![id, b.into]],
@@ -192,10 +195,13 @@ pub async fn merge(
             "cannot merge a person with a different kind",
         ));
     }
-    let source_cover: Option<i64> = both
+    let source_row = both
         .iter()
         .find(|r| r.get::<_, i64>(0) == id)
-        .and_then(|r| r.get(2));
+        .ok_or(ApiError::NotFound)?;
+    let source_cover: Option<i64> = source_row.get(2);
+    let source_name: Option<String> = source_row.get(3);
+    let source_is_me: bool = source_row.get(4);
     let moved = tx
         .execute(
             "UPDATE faces SET person_id = $2 WHERE person_id = $1",
@@ -205,6 +211,11 @@ pub async fn merge(
     tx.execute(
         "UPDATE faces SET vetoed = array_replace(vetoed, $1, $2) WHERE $1 = ANY(vetoed)",
         &[&id, &b.into],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE faces SET vetoed = array_remove(vetoed, $1) WHERE person_id = $1 AND $1 = ANY(vetoed)",
+        &[&b.into],
     )
     .await?;
     let (from, into) = (id.to_string(), b.into.to_string());
@@ -223,7 +234,7 @@ pub async fn merge(
     )
     .await?;
     tx.execute(
-        "UPDATE persons SET merged_into = $2, centroid = NULL, look = NULL, face_count = 0, cover_face_id = NULL WHERE id = $1",
+        "UPDATE persons SET merged_into = $2, is_me = false, centroid = NULL, look = NULL, face_count = 0, cover_face_id = NULL WHERE id = $1",
         &[&id, &b.into],
     )
     .await?;
@@ -232,6 +243,8 @@ pub async fn merge(
     tx.execute(
         "UPDATE persons p
          SET face_count = c.n,
+             display_name = coalesce(p.display_name, $3),
+             is_me = coalesce(p.is_me, false) OR $4,
              cover_face_id = coalesce(p.cover_face_id, $2),
              centroid = coalesce(c.a, p.centroid),
              look = coalesce(c.l, p.look)
@@ -240,9 +253,10 @@ pub async fn merge(
                       l2_normalize(avg(look)) AS l
                FROM faces WHERE person_id = $1) c
          WHERE p.id = $1",
-        &[&b.into, &source_cover],
+        &[&b.into, &source_cover, &source_name, &source_is_me],
     )
     .await?;
     tx.commit().await?;
+    crate::photos::search::invalidate_lexicon().await;
     Ok(Json(json!({ "moved": moved })))
 }

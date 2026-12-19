@@ -37,6 +37,10 @@ pub mod vectors;
 pub use ml::Ml;
 use vectors::{DIM, Questions};
 
+pub(crate) async fn invalidate_lexicon() {
+    lexicon::invalidate().await;
+}
+
 /// Results are shown in time, not by score, so what is shown must all be
 /// good: a hit is kept when it reaches this share of the best hit's z (of its
 /// kind). Embedding scores have heavy tails: the chance threshold alone let
@@ -94,16 +98,39 @@ pub async fn search(
     let country = lexicon::country_code(&term);
     let people_regex = format!(r"\m{}", text::regex_escape(&term.to_lowercase()));
     let parsed_people_ids: Vec<i64> = parsed.people.iter().map(|p| p.0).collect();
+    let mut matched_people_ids = parsed_people_ids.clone();
+    let query_tokens = parse::words(&term);
+    let mut token_hits: Vec<(i64, i64)> = lexicon
+        .people
+        .iter()
+        .filter(|p| {
+            !matched_people_ids.contains(&p.id)
+                && query_tokens
+                    .iter()
+                    .any(|t| parse::person_matches_token(&p.name, t))
+        })
+        .map(|p| (p.photos, p.id))
+        .collect();
+    token_hits.sort_by_key(|&(photos, _)| std::cmp::Reverse(photos));
+    for (_, id) in token_hits.into_iter().take(8) {
+        matched_people_ids.push(id);
+    }
+    let parsed_place_ids: Vec<i64> = parsed
+        .places
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
+    let parsed_album_ids: Vec<i64> = parsed.albums.iter().map(|(id, _)| *id).collect();
     let people_sql = format!(
         "{people}
          WHERE p.merged_into IS NULL AND NOT p.hidden AND (p.display_name ~* $1 OR p.id = ANY($2)) AND {VISIBLE}
-         GROUP BY p.id ORDER BY photos DESC LIMIT 8",
+         GROUP BY p.id ORDER BY (p.id = ANY($3)) DESC, photos DESC LIMIT 8",
         people = people::SUMMARY
     );
     let place_sql = format!(
         "{places}
-         WHERE (p.name ILIKE $1 OR p.admin1 ILIKE $1 OR ($2::text IS NOT NULL AND p.cc = $2)) AND {VISIBLE}
-         GROUP BY p.id ORDER BY count(*) DESC LIMIT 8",
+         WHERE (p.name ILIKE $1 OR p.admin1 ILIKE $1 OR ($2::text IS NOT NULL AND p.cc = $2) OR p.id = ANY($3)) AND {VISIBLE}
+         GROUP BY p.id ORDER BY (p.id = ANY($3)) DESC, count(*) DESC LIMIT 8",
         places = places::SUMMARY
     );
     let album_sql = format!(
@@ -112,14 +139,15 @@ pub async fn search(
          FROM albums a
          LEFT JOIN album_assets aa ON aa.album_id = a.id
          LEFT JOIN assets ON assets.id = aa.asset_id AND {VISIBLE}
-         WHERE a.title ILIKE $1
-         GROUP BY a.id ORDER BY count(assets.id) DESC LIMIT 8"
+         WHERE a.title ILIKE $1 OR a.id = ANY($2)
+         GROUP BY a.id ORDER BY (a.id = ANY($2)) DESC, count(assets.id) DESC LIMIT 8"
     );
     let c = app.pool.get().await?;
     let people_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
-        &[&people_regex, &parsed_people_ids];
-    let place_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&like, &country];
-    let album_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&like];
+        &[&people_regex, &matched_people_ids, &parsed_people_ids];
+    let place_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&like, &country, &parsed_place_ids];
+    let album_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&like, &parsed_album_ids];
     let (people_rows, place_rows, album_rows) = tokio::try_join!(
         c.query(&people_sql, people_params),
         c.query(&place_sql, place_params),

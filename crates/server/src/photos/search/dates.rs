@@ -24,7 +24,7 @@ impl When {
 }
 
 const MONTHS: [(&[&str], u32); 12] = [
-    (&["january", "januar", "jan", "jänner"], 1),
+    (&["january", "januar", "jan", "jänner", "janner"], 1),
     (&["february", "februar", "feb"], 2),
     (&["march", "märz", "marz", "mar"], 3),
     (&["april", "apr"], 4),

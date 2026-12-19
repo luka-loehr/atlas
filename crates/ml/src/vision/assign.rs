@@ -57,6 +57,7 @@ pub fn founder(width_px: f32, clarity: f32, score: f32) -> bool {
 pub fn known_faces_sql() -> String {
     format!(
         "f.model = '{MODEL}' AND f.kind = 'person' AND f.person_id IS NOT NULL
+         AND f.embedding IS NOT NULL
          AND p.merged_into IS NULL AND p.kind = 'person'
          AND coalesce(f.clarity, 99) >= {MIN_CLARITY_ASSIGN}"
     )
@@ -86,18 +87,17 @@ pub async fn assign_face(
             &format!(
                 "SELECT f.person_id, 1 - (f.embedding <=> $1) FROM faces f
                  JOIN persons p ON p.id = f.person_id
-                 WHERE {} AND ($2 OR {})
+                 WHERE {} AND ($2 OR {}) AND NOT (f.person_id = ANY($3))
                  ORDER BY f.embedding <=> $1 LIMIT 40",
                 known_faces_sql(),
                 named_clear_sql()
             ),
-            &[&Vector::from(embedding.to_vec()), &founder],
+            &[&Vector::from(embedding.to_vec()), &founder, &vetoed],
         )
         .await?;
     let neighbors: Vec<(i64, f32)> = rows
         .iter()
         .map(|r| (r.get(0), r.get::<_, f64>(1) as f32))
-        .filter(|(p, _)| !vetoed.contains(p))
         .collect();
     let threshold = if !founder {
         ASSIGN_POOR_FACE
@@ -120,14 +120,14 @@ pub async fn assign_animal(
             "SELECT f.person_id, 1 - (f.look <=> $1) FROM faces f
              JOIN persons p ON p.id = f.person_id AND p.merged_into IS NULL
              WHERE f.kind = $2 AND f.look IS NOT NULL AND f.person_id IS NOT NULL
+               AND NOT (f.person_id = ANY($3))
              ORDER BY f.look <=> $1 LIMIT 40",
-            &[&Vector::from(look.to_vec()), &species],
+            &[&Vector::from(look.to_vec()), &species, &vetoed],
         )
         .await?;
     let neighbors: Vec<(i64, f32)> = rows
         .iter()
         .map(|r| (r.get(0), r.get::<_, f64>(1) as f32))
-        .filter(|(p, _)| !vetoed.contains(p))
         .collect();
     Ok(decide(&neighbors, ASSIGN_ANIMAL, ASSIGN_MARGIN))
 }
@@ -165,11 +165,14 @@ pub async fn refresh_people(tx: &Transaction<'_>, people: &[i64]) -> Result<()> 
     }
     tx.execute(
         "UPDATE persons p SET face_count = c.n,
-                centroid = coalesce(c.a, p.centroid), look = coalesce(c.l, p.look)
-         FROM (SELECT person_id, count(*) AS n,
-                      l2_normalize(avg(embedding) FILTER (WHERE model = $2)) AS a,
-                      l2_normalize(avg(look)) AS l
-               FROM faces WHERE person_id = ANY($1) GROUP BY person_id) c
+                centroid = CASE WHEN c.n = 0 THEN NULL ELSE coalesce(c.a, p.centroid) END,
+                look = CASE WHEN c.n = 0 THEN NULL ELSE coalesce(c.l, p.look) END
+         FROM (SELECT pid AS person_id, count(f.id) AS n,
+                      l2_normalize(avg(f.embedding) FILTER (WHERE f.model = $2)) AS a,
+                      l2_normalize(avg(f.look)) AS l
+               FROM unnest($1::bigint[]) AS pid
+               LEFT JOIN faces f ON f.person_id = pid
+               GROUP BY pid) c
          WHERE p.id = c.person_id",
         &[&people, &MODEL],
     )

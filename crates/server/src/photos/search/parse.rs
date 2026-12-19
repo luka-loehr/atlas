@@ -79,38 +79,98 @@ const JOINERS: &[&str] = &[
 ];
 const ME: &[&str] = &["me", "myself", "ich", "mich", "mir"];
 const VIDEOS: &[&str] = &["video", "videos", "clip", "clips", "film", "filme"];
+/// Common everyday EN/DE search words that must never be stolen by prefix
+/// matching against a person's name (e.g. "car" -> "Carla", "auto" -> "Aurelia").
+const PREFIX_STOP: &[&str] = &[
+    "auto", "bar", "baum", "berg", "blue", "book", "bus", "car", "cat", "city", "dark", "dog",
+    "essen", "fire", "food", "gold", "good", "hand", "haus", "head", "herbst", "home", "house",
+    "hund", "katze", "licht", "long", "love", "man", "meer", "moon", "nacht", "park", "pet",
+    "rain", "regen", "road", "rock", "room", "rose", "sand", "schnee", "sea", "ship", "shoe",
+    "shop", "snow", "sommer", "song", "sonne", "stadt", "star", "strand", "sun", "time", "town",
+    "tree", "wald", "walk", "wall", "warm", "wash", "wasser", "wave", "wind", "wine", "winter",
+    "wood", "work",
+];
 
-/// Lowercase, accents kept but compared loosely, punctuation as spaces.
+/// Lowercase, accents and German umlauts folded, punctuation as spaces.
 pub fn fold(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            'á' | 'à' | 'â' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' => 'o',
-            'ú' | 'ù' | 'û' => 'u',
-            'č' | 'ć' => 'c',
-            'š' => 's',
-            'ž' => 'z',
-            'đ' => 'd',
-            c if c.is_alphanumeric() || c == '&' || c == '+' => c,
-            _ => ' ',
-        })
-        .collect::<String>()
-        .to_lowercase()
+    let mut out = String::with_capacity(text.len());
+    for c in text.to_lowercase().chars() {
+        match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => out.push('a'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'í' | 'ì' | 'î' | 'ï' | 'ı' => out.push('i'),
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => out.push('o'),
+            'ú' | 'ù' | 'û' | 'ü' => out.push('u'),
+            'ß' => out.push_str("ss"),
+            'č' | 'ć' | 'ç' => out.push('c'),
+            'š' | 'ş' => out.push('s'),
+            'ž' => out.push('z'),
+            'đ' => out.push('d'),
+            'ğ' => out.push('g'),
+            'ñ' | 'ń' => out.push('n'),
+            'ł' => out.push('l'),
+            'ý' | 'ÿ' => out.push('y'),
+            c if c.is_alphanumeric() || c == '&' || c == '+' => out.push(c),
+            _ => out.push(' '),
+        }
+    }
+    out
 }
 
-fn words(text: &str) -> Vec<String> {
+/// Normalize German umlaut transliterations (`ae`/`oe`/`ue` -> `a`/`o`/`u`)
+/// so "Loehr", "Lohr", and "Löhr" all compare equal.
+fn fold_digraphs(word: &str) -> String {
+    word.replace("ae", "a")
+        .replace("oe", "o")
+        .replace("ue", "u")
+}
+
+pub(super) fn tok_eq(a: &str, b: &str) -> bool {
+    a == b || fold_digraphs(a) == fold_digraphs(b)
+}
+
+fn tok_starts_with(word: &str, prefix: &str) -> bool {
+    word.starts_with(prefix) || fold_digraphs(word).starts_with(&fold_digraphs(prefix))
+}
+
+fn span_eq(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| tok_eq(x, y))
+}
+
+/// Split raw query into lowercase tokens preserving umlauts/`ß` for OCR and
+/// semantic embeddings, aligned 1:1 with [`words`].
+fn raw_words(text: &str) -> Vec<String> {
+    let mut out = String::with_capacity(text.len());
+    for c in text.to_lowercase().chars() {
+        if c.is_alphanumeric() || c == '&' || c == '+' {
+            out.push(c);
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().map(str::to_string).collect()
+}
+
+pub(super) fn words(text: &str) -> Vec<String> {
     fold(text).split_whitespace().map(str::to_string).collect()
 }
 
+pub(super) fn person_matches_token(person_name: &str, token: &str) -> bool {
+    if token.chars().count() < 2 || JOINERS.contains(&token) {
+        return false;
+    }
+    words(person_name).iter().any(|w| tok_starts_with(w, token))
+}
+
 pub fn parse(query: &str, lexicon: &Lexicon, today: NaiveDate) -> Parsed {
-    let tokens = words(query);
+    let raw_tokens = raw_words(query);
+    let tokens: Vec<String> = raw_tokens.iter().map(|t| fold(t)).collect();
     let mut parsed = Parsed::default();
-    // what each token became: None while unclaimed
+    // what each token became: false while unclaimed
     let mut claimed = vec![false; tokens.len()];
 
-    // names of people, places and albums: longest spans first
+    // Pass 1: exact names, first+last (skipping middle names), leading-word
+    // matches ("Luka" -> "Luka Löhr"), places and albums — longest spans first.
     let person_names: Vec<(Vec<String>, usize)> = lexicon
         .people
         .iter()
@@ -132,7 +192,11 @@ pub fn parse(query: &str, lexicon: &Lexicon, today: NaiveDate) -> Parsed {
                         .people
                         .push((person.id, person.name.clone(), person.kind.clone()));
                 }
-            } else if let Some(place) = lexicon.places.iter().find(|p| words(&p.name) == span) {
+            } else if let Some(place) = lexicon
+                .places
+                .iter()
+                .find(|p| span_eq(&words(&p.name), span))
+            {
                 if !parsed.places.iter().any(|(name, _)| *name == place.name) {
                     parsed
                         .places
@@ -141,7 +205,7 @@ pub fn parse(query: &str, lexicon: &Lexicon, today: NaiveDate) -> Parsed {
             } else if let Some(album) = lexicon
                 .albums
                 .iter()
-                .find(|a| len >= 1 && words(&a.title) == span && !is_common(span))
+                .find(|a| len >= 1 && span_eq(&words(&a.title), span) && !is_common(span))
             {
                 parsed.albums.push((album.id, album.title.clone()));
             } else {
@@ -153,7 +217,7 @@ pub fn parse(query: &str, lexicon: &Lexicon, today: NaiveDate) -> Parsed {
         }
     }
 
-    // the owner, dates, videos
+    // Pass 2: the owner, dates, videos
     let mut i = 0;
     while i < tokens.len() {
         if claimed[i] {
@@ -184,22 +248,37 @@ pub fn parse(query: &str, lexicon: &Lexicon, today: NaiveDate) -> Parsed {
         i += 1;
     }
 
-    // the rest describes the photo; joining words at its ends say nothing
-    let rest: Vec<&str> = tokens
+    // Pass 3: surname, middle-name, and half-name prefix matches on remaining
+    // unclaimed tokens (after places, albums, dates, and videos had first dibs).
+    for (idx, token) in tokens.iter().enumerate() {
+        if claimed[idx] || token.chars().count() < 3 || JOINERS.contains(&token.as_str()) {
+            continue;
+        }
+        if let Some(person) = find_person_partial(token, &person_names, lexicon) {
+            if !parsed.people.iter().any(|(id, _, _)| *id == person.id) {
+                parsed
+                    .people
+                    .push((person.id, person.name.clone(), person.kind.clone()));
+            }
+            claimed[idx] = true;
+        }
+    }
+
+    // the rest describes the photo; preserve original umlauts/ß for OCR & CLIP
+    let rest: Vec<(&str, &str)> = raw_tokens
         .iter()
+        .zip(&tokens)
         .zip(&claimed)
         .filter(|(_, c)| !**c)
-        .map(|(t, _)| t.as_str())
+        .map(|((raw, folded), _)| (raw.as_str(), folded.as_str()))
         .collect();
-    let start = rest.iter().position(|t| !JOINERS.contains(t));
-    let end = rest.iter().rposition(|t| !JOINERS.contains(t));
+    let start = rest.iter().position(|(_, f)| !JOINERS.contains(f));
+    let end = rest.iter().rposition(|(_, f)| !JOINERS.contains(f));
     if let (Some(start), Some(end)) = (start, end) {
-        // between named parts the joining words go too ("alex and sam at the
-        // beach" leaves "beach")
         let text: Vec<&str> = rest[start..=end]
             .iter()
-            .copied()
-            .filter(|t| !JOINERS.contains(t))
+            .filter(|(_, f)| !JOINERS.contains(f))
+            .map(|(raw, _)| *raw)
             .collect();
         if !text.is_empty() {
             parsed.text = Some(text.join(" "));
@@ -218,19 +297,78 @@ fn find_person<'a>(
     names: &[(Vec<String>, usize)],
     lexicon: &'a Lexicon,
 ) -> Option<&'a Person> {
-    // the whole name
-    if let Some((_, i)) = names.iter().find(|(w, _)| w.as_slice() == span) {
-        return Some(&lexicon.people[*i]);
+    // 1. Exact full name (prefer most photographed if duplicates ever exist)
+    if let Some(p) = names
+        .iter()
+        .filter(|(w, _)| span_eq(w, span))
+        .map(|(_, i)| &lexicon.people[*i])
+        .max_by_key(|p| (p.photos, p.me))
+    {
+        return Some(p);
     }
-    // a first name (or the first words of a longer name)
-    if span.len() == 1 && span[0].len() < 2 {
+    if span.len() == 1 && span[0].chars().count() < 2 {
         return None;
     }
+    // 2. First + last name skipping middle names ("Carla Straub" -> "Carla Johanna Jette Straub").
+    // Restricted to 2-word spans so "Carla Luka Straub" never swallows "Luka".
+    if span.len() == 2
+        && let Some(p) = names
+            .iter()
+            .filter(|(w, _)| {
+                w.len() > 2 && tok_eq(&w[0], &span[0]) && tok_eq(w.last().unwrap(), &span[1])
+            })
+            .map(|(_, i)| &lexicon.people[*i])
+            .max_by_key(|p| (p.photos, p.me))
+    {
+        return Some(p);
+    }
+    // 3. First name (or leading words of a longer name, e.g. "Luka" -> "Luka Löhr")
     names
         .iter()
-        .filter(|(w, _)| w.len() > span.len() && w[..span.len()] == *span)
+        .filter(|(w, _)| w.len() > span.len() && span_eq(&w[..span.len()], span))
         .map(|(_, i)| &lexicon.people[*i])
-        .max_by_key(|p| p.photos)
+        .max_by_key(|p| (p.photos, p.me))
+}
+
+fn find_person_partial<'a>(
+    token: &str,
+    names: &[(Vec<String>, usize)],
+    lexicon: &'a Lexicon,
+) -> Option<&'a Person> {
+    let t_chars = token.chars().count();
+    // 1. Exact surname or middle-name word ("Marek" -> "Florentine Marek", "Lohr" -> "Luka Löhr")
+    if let Some(p) = names
+        .iter()
+        .filter(|(w, _)| w.len() > 1 && w[1..].iter().any(|part| tok_eq(part, token)))
+        .map(|(_, i)| &lexicon.people[*i])
+        .max_by_key(|p| (p.photos, p.me))
+    {
+        return Some(p);
+    }
+    if t_chars < 4 || PREFIX_STOP.contains(&token) {
+        return None;
+    }
+    // 2. Half-name / prefix of first name ("Ande" -> "Andelka Löhr") requiring >= 4 chars
+    // and at least half of the word length to avoid hijacking semantic queries.
+    if let Some(p) = names
+        .iter()
+        .filter(|(w, _)| tok_starts_with(&w[0], token) && t_chars * 2 >= w[0].chars().count())
+        .map(|(_, i)| &lexicon.people[*i])
+        .max_by_key(|p| (p.photos, p.me))
+    {
+        return Some(p);
+    }
+    // 3. Half-name / prefix of surname (>= 4 chars and >= half of the word length)
+    names
+        .iter()
+        .filter(|(w, _)| {
+            w.len() > 1
+                && w[1..]
+                    .iter()
+                    .any(|part| tok_starts_with(part, token) && t_chars * 2 >= part.chars().count())
+        })
+        .map(|(_, i)| &lexicon.people[*i])
+        .max_by_key(|p| (p.photos, p.me))
 }
 
 #[cfg(test)]
@@ -404,5 +542,82 @@ mod tests {
         let p = parse("timetable", &lexicon(), today());
         assert!(!p.has_filters());
         assert_eq!(p.text.as_deref(), Some("timetable"));
+    }
+
+    #[test]
+    fn half_names_umlauts_and_multi_person_combos() {
+        let p = |id, name: &str, photos, me| Person {
+            id,
+            name: name.into(),
+            kind: "person".into(),
+            photos,
+            me,
+        };
+        let lex = Lexicon {
+            people: vec![
+                p(25, "Luka Löhr", 6346, true),
+                p(84, "Andelka Löhr", 1795, false),
+                p(148, "Carla Johanna Jette Straub", 291, false),
+                p(195, "Florentine Marek", 854, false),
+                p(125, "Anne Baßler Alonso", 40, false),
+            ],
+            places: vec![PlaceName {
+                name: "Spain".into(),
+                places: vec![10],
+            }],
+            albums: vec![],
+        };
+
+        // First name alone matches full name
+        assert_eq!(ids(&parse("Luka", &lex, today())), vec![25]);
+        assert_eq!(ids(&parse("Andelka", &lex, today())), vec![84]);
+
+        // Two first names without connector match BOTH people, not one fake name
+        let both = parse("Luka Andelka", &lex, today());
+        assert_eq!(ids(&both), vec![25, 84]);
+        assert_eq!(both.text, None);
+
+        // Full name + first name matches both without duplicating
+        let full_plus_first = parse("Luka Löhr Andelka", &lex, today());
+        assert_eq!(ids(&full_plus_first), vec![25, 84]);
+        assert_eq!(full_plus_first.text, None);
+
+        // Umlauts and digraph transliterations (Löhr / Lohr / Loehr / Bassler)
+        assert_eq!(ids(&parse("Luka Lohr", &lex, today())), vec![25]);
+        assert_eq!(ids(&parse("Luka Loehr", &lex, today())), vec![25]);
+        assert_eq!(ids(&parse("Anne Bassler", &lex, today())), vec![125]);
+
+        // Half-names / prefixes + multi-person combo + semantic text
+        let partial = parse("Luka Ande beach", &lex, today());
+        assert_eq!(ids(&partial), vec![25, 84]);
+        assert_eq!(partial.text.as_deref(), Some("beach"));
+
+        // Surname-only and first+last skipping middle names
+        assert_eq!(ids(&parse("Marek", &lex, today())), vec![195]);
+        assert_eq!(ids(&parse("Carla Straub", &lex, today())), vec![148]);
+        assert_eq!(ids(&parse("Jette", &lex, today())), vec![148]);
+
+        // Places are never stolen by partial person matching
+        let in_place = parse("Luka in Spain", &lex, today());
+        assert_eq!(ids(&in_place), vec![25]);
+        assert_eq!(in_place.places.len(), 1);
+
+        // Common semantic words are NOT stolen as person prefixes ("car" != Carla)
+        let car = parse("car on the street", &lex, today());
+        assert!(car.people.is_empty());
+        assert_eq!(car.text.as_deref(), Some("car street"));
+
+        // Middle-name skipping does NOT swallow an unrelated person in the middle
+        let carla_luka = parse("Carla Luka Straub", &lex, today());
+        assert_eq!(ids(&carla_luka), vec![148, 25]);
+
+        // German umlauts/ß are preserved in parsed.text for OCR & semantic embeddings
+        let ocr = parse("Luka Bäckerei Straße", &lex, today());
+        assert_eq!(ids(&ocr), vec![25]);
+        assert_eq!(ocr.text.as_deref(), Some("bäckerei straße"));
+
+        // Austrian German "Jänner" still parses as January after umlaut folding
+        let jan = parse("Jänner 2025", &lex, today());
+        assert!(jan.when.is_some());
     }
 }

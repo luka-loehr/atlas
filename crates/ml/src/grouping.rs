@@ -285,21 +285,38 @@ async fn group_kind(worker: &Worker, kind: &str) -> Result<(usize, usize)> {
 
 /// Faces go to a person: their rows, the graph, a cover if there is none.
 async fn attach(tx: &tokio_postgres::Transaction<'_>, person: i64, faces: &[i64]) -> Result<()> {
+    // Guard against concurrent merge while clustering ran off-connection.
+    let target = tx
+        .query_opt(
+            "SELECT merged_into FROM persons WHERE id = $1 FOR SHARE",
+            &[&person],
+        )
+        .await?;
+    let Some(row) = target else {
+        return Ok(());
+    };
+    if row.get::<_, Option<i64>>(0).is_some() {
+        return Ok(());
+    }
     tx.execute(
-        "UPDATE faces SET person_id = $1 WHERE id = ANY($2) AND person_id IS NULL",
+        "UPDATE faces SET person_id = $1
+         WHERE id = ANY($2) AND person_id IS NULL AND NOT ($1 = ANY(vetoed))",
         &[&person, &faces],
     )
     .await?;
     tx.execute(
         "INSERT INTO edges (src_type, src_id, rel, dst_type, dst_id, confidence)
-         SELECT DISTINCT 'asset', asset_id, 'depicts', 'person', $1::text, 1.0 FROM faces WHERE id = ANY($2)
+         SELECT DISTINCT 'asset', asset_id, 'depicts', 'person', $1::text, 1.0
+         FROM faces WHERE id = ANY($2) AND person_id = $3
          ON CONFLICT DO NOTHING",
-        &[&person.to_string(), &faces],
+        &[&person.to_string(), &faces, &person],
     )
     .await?;
     tx.execute(
         "UPDATE persons SET cover_face_id = (
-             SELECT id FROM faces WHERE id = ANY($2) ORDER BY quality * width_px DESC NULLS LAST LIMIT 1)
+             SELECT id FROM faces
+             WHERE id = ANY($2) AND person_id = $1
+             ORDER BY quality * width_px DESC NULLS LAST LIMIT 1)
          WHERE id = $1 AND cover_face_id IS NULL",
         &[&person, &faces],
     )
