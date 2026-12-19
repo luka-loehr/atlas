@@ -91,12 +91,39 @@ impl VectorIndex {
         if !self.stale.swap(false, Ordering::SeqCst) {
             return Ok(());
         }
+        let started = std::time::Instant::now();
+        let since = self.matrix.read().await.loaded_until;
+        let loaded = match load_newer(pool, since).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.stale.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+        };
         let mut matrix = self.matrix.write().await;
-        let result = load_newer(pool, &mut matrix).await;
-        if result.is_err() {
-            self.stale.store(true, Ordering::SeqCst);
+        let before = matrix.ids.len();
+        for (id, video, values, updated_at) in loaded {
+            match matrix.rows.get(&id) {
+                Some(&at) => matrix.data[at * DIM..(at + 1) * DIM].copy_from_slice(&values),
+                None => {
+                    let idx = matrix.ids.len();
+                    matrix.rows.insert(id.clone(), idx);
+                    matrix.ids.push(id);
+                    matrix.video.push(video);
+                    matrix.data.extend_from_slice(&values);
+                }
+            }
+            matrix.loaded_until = Some(updated_at);
         }
-        result
+        if matrix.ids.len() != before {
+            tracing::info!(
+                "vector index: {} assets ({} new) in {:?}",
+                matrix.ids.len(),
+                matrix.ids.len() - before,
+                started.elapsed()
+            );
+        }
+        Ok(())
     }
 
     /// The `limit` assets that stand out most, best first. Raw similarities
@@ -324,8 +351,10 @@ fn chance(n: usize, k: f32) -> f32 {
     (2.0 * l - (2.0 * l).ln()).max(0.0).sqrt()
 }
 
-async fn load_newer(pool: &Pool, matrix: &mut Matrix) -> Result<()> {
-    let started = std::time::Instant::now();
+async fn load_newer(
+    pool: &Pool,
+    since: Option<DateTime<Utc>>,
+) -> Result<Vec<(String, bool, Vec<f32>, DateTime<Utc>)>> {
     let c = pool.get().await?;
     // strictly-newer would miss rows written in the same microsecond as the
     // last one seen; >= re-reads at most that one instant, and the row map
@@ -336,10 +365,11 @@ async fn load_newer(pool: &Pool, matrix: &mut Matrix) -> Result<()> {
                FROM embeddings e JOIN assets a ON a.id = e.owner_id
               WHERE e.owner_type = 'asset' AND e.model = $1 AND ($2::timestamptz IS NULL OR e.updated_at >= $2)
               ORDER BY e.updated_at",
-            &[&atlas_core::EMBED_MODEL, &matrix.loaded_until],
+            &[&atlas_core::EMBED_MODEL, &since],
         )
         .await?;
-    let before = matrix.ids.len();
+    drop(c);
+    let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: String = row.get(0);
         let vec: pgvector::Vector = row.get(1);
@@ -348,26 +378,9 @@ async fn load_newer(pool: &Pool, matrix: &mut Matrix) -> Result<()> {
             continue;
         }
         normalize(&mut values);
-        match matrix.rows.get(&id) {
-            Some(&at) => matrix.data[at * DIM..(at + 1) * DIM].copy_from_slice(&values),
-            None => {
-                matrix.rows.insert(id.clone(), matrix.ids.len());
-                matrix.ids.push(id);
-                matrix.video.push(row.get(3));
-                matrix.data.extend_from_slice(&values);
-            }
-        }
-        matrix.loaded_until = Some(row.get(2));
+        out.push((id, row.get(3), values, row.get(2)));
     }
-    if matrix.ids.len() != before {
-        tracing::info!(
-            "vector index: {} assets ({} new) in {:?}",
-            matrix.ids.len(),
-            matrix.ids.len() - before,
-            started.elapsed()
-        );
-    }
-    Ok(())
+    Ok(out)
 }
 
 #[cfg(test)]

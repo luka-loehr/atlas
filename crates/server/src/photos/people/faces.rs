@@ -62,15 +62,31 @@ pub async fn unassign_faces(
         )
         .await?;
     }
-    let people: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
-    tx.execute(
-        "UPDATE persons p SET face_count = (SELECT count(*) FROM faces f WHERE f.person_id = p.id),
-                cover_face_id = coalesce(p.cover_face_id,
-                    (SELECT f.id FROM faces f WHERE f.person_id = p.id ORDER BY f.quality * f.width_px DESC NULLS LAST LIMIT 1))
-         WHERE p.id = ANY($1)",
-        &[&people],
-    )
-    .await?;
+    let mut people: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    people.sort_unstable();
+    people.dedup();
+    if !people.is_empty() {
+        tx.execute(
+            "UPDATE persons p
+             SET face_count = c.n,
+                 cover_face_id = coalesce(p.cover_face_id,
+                     (SELECT f.id FROM faces f WHERE f.person_id = p.id ORDER BY f.quality * f.width_px DESC NULLS LAST LIMIT 1)),
+                 centroid = CASE WHEN c.n = 0 THEN NULL ELSE coalesce(c.a, p.centroid) END,
+                 look = CASE WHEN c.n = 0 THEN NULL ELSE coalesce(c.l, p.look) END
+             FROM (
+                 SELECT pid,
+                        count(f.id) AS n,
+                        l2_normalize(avg(f.embedding) FILTER (WHERE f.model = 'adaface-ir101')) AS a,
+                        l2_normalize(avg(f.look)) AS l
+                 FROM unnest($1::bigint[]) AS pid
+                 LEFT JOIN faces f ON f.person_id = pid
+                 GROUP BY pid
+             ) c
+             WHERE p.id = c.pid",
+            &[&people],
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({ "unassigned": rows.len() })))
 }
@@ -101,6 +117,7 @@ pub async fn hide_faces(
         .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
     let mut hidden = 0u64;
+    let mut touched: Vec<i64> = Vec::new();
     for (face, person, kind) in &faces {
         match person {
             Some(person) => {
@@ -109,7 +126,8 @@ pub async fn hide_faces(
                         "UPDATE persons SET hidden = true WHERE id = $1 AND NOT hidden",
                         &[person],
                     )
-                    .await?
+                    .await?;
+                touched.push(*person);
             }
             None => {
                 let person: i64 = tx
@@ -131,9 +149,29 @@ pub async fn hide_faces(
                     &[face, &person.to_string()],
                 )
                 .await?;
+                touched.push(person);
                 hidden += 1;
             }
         }
+    }
+    touched.sort_unstable();
+    touched.dedup();
+    if !touched.is_empty() {
+        tx.execute(
+            "UPDATE persons p
+             SET centroid = coalesce(c.a, p.centroid),
+                 look = coalesce(c.l, p.look)
+             FROM (
+                 SELECT person_id,
+                        l2_normalize(avg(embedding) FILTER (WHERE model = 'adaface-ir101')) AS a,
+                        l2_normalize(avg(look)) AS l
+                 FROM faces WHERE person_id = ANY($1)
+                 GROUP BY person_id
+             ) c
+             WHERE p.id = c.person_id",
+            &[&touched],
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(json!({ "faces": faces.len(), "hidden": hidden })))

@@ -93,13 +93,19 @@ fn disks(listing: &str) -> Vec<Disk> {
     };
     let mut out = Vec::new();
     for dev in root["blockdevices"].as_array().into_iter().flatten() {
-        if dev["type"] != "disk" || dev["size"].as_u64().unwrap_or(0) == 0 {
+        let name = dev["name"].as_str().unwrap_or_default();
+        if dev["type"] != "disk"
+            || dev["size"].as_u64().unwrap_or(0) == 0
+            || name.starts_with("zram")
+            || name.starts_with("loop")
+            || name.starts_with("nbd")
+        {
             continue;
         }
         let mut mounts = Vec::new();
         collect_mounts(dev, &mut mounts);
         out.push(Disk {
-            name: dev["name"].as_str().unwrap_or_default().to_string(),
+            name: name.to_string(),
             model: dev["model"].as_str().map(|m| m.trim().to_string()),
             rotational: dev["rota"].as_bool().unwrap_or(false),
             size: dev["size"].as_u64().unwrap_or(0),
@@ -190,6 +196,9 @@ mod tests {
                        {"name":"nvme0n1p3","rota":false,"size":900,"type":"part","fssize":null,"fsused":null,"mountpoint":null,
                         "children":[{"name":"vg-root","rota":false,"size":900,"type":"lvm","fssize":800,"fsused":700,"mountpoint":"/"}]}]},
           {"name":"sdz","model":null,"rota":true,"size":0,"tran":"usb","type":"disk"},
+          {"name":"zram0","model":null,"rota":false,"size":4096,"tran":null,"type":"disk"},
+          {"name":"loop0","model":null,"rota":false,"size":4096,"tran":null,"type":"disk"},
+          {"name":"nbd0","model":null,"rota":false,"size":4096,"tran":null,"type":"disk"},
           {"name":"sda","model":"Big HDD","rota":true,"size":4000,"tran":"sata","type":"disk","fssize":null,"fsused":null,"mountpoint":null,
            "children":[{"name":"sda1","rota":true,"size":4000,"type":"part","fssize":3900,"fsused":100,"mountpoint":"/srv/bulk"}]}]}"#;
         let d = disks(listing);

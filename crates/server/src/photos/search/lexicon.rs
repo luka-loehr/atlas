@@ -2,19 +2,54 @@
 //! their regions and countries (in German and English), albums.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use tokio::sync::RwLock;
 
 use super::parse::{Album, Lexicon, Person, PlaceName, fold};
 use crate::ApiResult;
 
+const LEXICON_TTL: Duration = Duration::from_secs(30);
+
+type CachedLexicon = RwLock<Option<(Instant, Arc<Lexicon>)>>;
+
+fn cache() -> &'static CachedLexicon {
+    static CACHE: OnceLock<CachedLexicon> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(None))
+}
+
+/// The lexicon, cached for [`LEXICON_TTL`] so repeated searches avoid
+/// reloading every person, place and album from Postgres.
+pub(super) async fn cached(pool: &deadpool_postgres::Pool) -> ApiResult<Arc<Lexicon>> {
+    {
+        let guard = cache().read().await;
+        if let Some((at, lex)) = guard.as_ref()
+            && at.elapsed() < LEXICON_TTL
+        {
+            return Ok(lex.clone());
+        }
+    }
+    let c = pool.get().await?;
+    let fresh = Arc::new(lexicon(&c).await?);
+    drop(c);
+    let mut guard = cache().write().await;
+    *guard = Some((Instant::now(), fresh.clone()));
+    Ok(fresh)
+}
+
 /// The lexicon as the library holds it now.
 pub(super) async fn lexicon(c: &deadpool_postgres::Object) -> ApiResult<Lexicon> {
-    let people = c
-        .query(
+    let (people_rows, place_rows, album_rows) = tokio::try_join!(
+        c.query(
             "SELECT p.id, p.display_name, p.kind, p.face_count, coalesce(p.is_me, false) FROM persons p
              WHERE p.merged_into IS NULL AND NOT p.hidden AND p.display_name IS NOT NULL",
             &[],
-        )
-        .await?
+        ),
+        c.query("SELECT id, name, admin1, cc FROM places", &[]),
+        c.query("SELECT id, title FROM albums", &[]),
+    )?;
+    let people = people_rows
         .iter()
         .map(|r| Person {
             id: r.get(0),
@@ -24,9 +59,6 @@ pub(super) async fn lexicon(c: &deadpool_postgres::Object) -> ApiResult<Lexicon>
             me: r.get(4),
         })
         .collect();
-    let rows = c
-        .query("SELECT id, name, admin1, cc FROM places", &[])
-        .await?;
     let mut by_name: HashMap<String, (String, Vec<i64>)> = HashMap::new();
     let mut add = |name: &str, id: i64| {
         let key = fold(name);
@@ -39,7 +71,7 @@ pub(super) async fn lexicon(c: &deadpool_postgres::Object) -> ApiResult<Lexicon>
             .1
             .push(id);
     };
-    for r in &rows {
+    for r in &place_rows {
         let id: i64 = r.get(0);
         if let Some(name) = r.get::<_, Option<String>>(1) {
             add(&name, id);
@@ -63,9 +95,7 @@ pub(super) async fn lexicon(c: &deadpool_postgres::Object) -> ApiResult<Lexicon>
             PlaceName { name, places }
         })
         .collect();
-    let albums = c
-        .query("SELECT id, title FROM albums", &[])
-        .await?
+    let albums = album_rows
         .iter()
         .map(|r| Album {
             id: r.get(0),

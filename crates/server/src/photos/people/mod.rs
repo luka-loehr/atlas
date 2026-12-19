@@ -176,19 +176,37 @@ pub async fn merge(
     let tx = c.transaction().await?;
     let both = tx
         .query(
-            "SELECT id FROM persons WHERE id = ANY($1) AND merged_into IS NULL",
+            "SELECT id, kind, cover_face_id FROM persons
+             WHERE id = ANY($1) AND merged_into IS NULL
+             ORDER BY id FOR UPDATE",
             &[&vec![id, b.into]],
         )
         .await?;
     if both.len() != 2 {
         return Err(ApiError::NotFound);
     }
+    let kind_a: String = both[0].get(1);
+    let kind_b: String = both[1].get(1);
+    if kind_a != kind_b {
+        return Err(ApiError::BadRequest(
+            "cannot merge a person with a different kind",
+        ));
+    }
+    let source_cover: Option<i64> = both
+        .iter()
+        .find(|r| r.get::<_, i64>(0) == id)
+        .and_then(|r| r.get(2));
     let moved = tx
         .execute(
             "UPDATE faces SET person_id = $2 WHERE person_id = $1",
             &[&id, &b.into],
         )
         .await?;
+    tx.execute(
+        "UPDATE faces SET vetoed = array_replace(vetoed, $1, $2) WHERE $1 = ANY(vetoed)",
+        &[&id, &b.into],
+    )
+    .await?;
     let (from, into) = (id.to_string(), b.into.to_string());
     tx.execute(
         "INSERT INTO edges (src_type, src_id, rel, dst_type, dst_id, confidence)
@@ -212,13 +230,17 @@ pub async fn merge(
     // the centroid of the current recognizer's faces (atlas-ml's
     // vision::refresh_people), an animal's mean look
     tx.execute(
-        "UPDATE persons p SET face_count = c.n, centroid = coalesce(c.a, p.centroid), look = coalesce(c.l, p.look)
+        "UPDATE persons p
+         SET face_count = c.n,
+             cover_face_id = coalesce(p.cover_face_id, $2),
+             centroid = coalesce(c.a, p.centroid),
+             look = coalesce(c.l, p.look)
          FROM (SELECT count(*) AS n,
-                      avg(embedding) FILTER (WHERE model = 'adaface-ir101') AS a,
-                      avg(look) AS l
+                      l2_normalize(avg(embedding) FILTER (WHERE model = 'adaface-ir101')) AS a,
+                      l2_normalize(avg(look)) AS l
                FROM faces WHERE person_id = $1) c
          WHERE p.id = $1",
-        &[&b.into],
+        &[&b.into, &source_cover],
     )
     .await?;
     tx.commit().await?;

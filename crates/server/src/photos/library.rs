@@ -45,40 +45,35 @@ pub async fn work(State(app): State<AppState>) -> ApiResult<Json<Value>> {
 
 pub async fn stats(State(app): State<AppState>) -> ApiResult<Json<Value>> {
     let c = app.pool.get().await?;
-    let a = c
-        .query_one(
-            &format!(
-                "SELECT count(*) FILTER (WHERE {VISIBLE} AND type = 'photo'),
-                        count(*) FILTER (WHERE {VISIBLE} AND type = 'video'),
-                        coalesce(sum(size_bytes), 0)::bigint,
-                        min(taken_at) FILTER (WHERE {VISIBLE}),
-                        max(taken_at) FILTER (WHERE {VISIBLE}),
-                        count(*) FILTER (WHERE {VISIBLE} AND favorite),
-                        count(*) FILTER (WHERE archived AND trashed_at IS NULL AND NOT locked),
-                        count(*) FILTER (WHERE locked AND trashed_at IS NULL),
-                        count(*) FILTER (WHERE trashed_at IS NOT NULL)
-                 FROM assets"
-            ),
-            &[],
-        )
-        .await?;
-    let d = c
-        .query_one(
+    let assets_sql = format!(
+        "SELECT count(*) FILTER (WHERE {VISIBLE} AND type = 'photo'),
+                count(*) FILTER (WHERE {VISIBLE} AND type = 'video'),
+                coalesce(sum(size_bytes), 0)::bigint,
+                min(taken_at) FILTER (WHERE {VISIBLE}),
+                max(taken_at) FILTER (WHERE {VISIBLE}),
+                count(*) FILTER (WHERE {VISIBLE} AND favorite),
+                count(*) FILTER (WHERE archived AND trashed_at IS NULL AND NOT locked),
+                count(*) FILTER (WHERE locked AND trashed_at IS NULL),
+                count(*) FILTER (WHERE trashed_at IS NOT NULL)
+         FROM assets"
+    );
+    let (a, d, albums_row, people_row) = tokio::try_join!(
+        c.query_one(&assets_sql, &[]),
+        c.query_one(
             "SELECT count(*), coalesce(sum(size_bytes), 0)::bigint,
                     (SELECT count(*) FROM drive_folders),
                     (SELECT count(*) FROM drive_files WHERE trashed_at IS NOT NULL)
              FROM drive_files WHERE trashed_at IS NULL",
             &[],
-        )
-        .await?;
-    let albums: i64 = c
-        .query_one("SELECT count(*) FROM albums", &[])
-        .await?
-        .get(0);
-    let people: i64 = c
-        .query_one("SELECT count(*) FROM persons WHERE merged_into IS NULL AND NOT hidden AND face_count > 0", &[])
-        .await?
-        .get(0);
+        ),
+        c.query_one("SELECT count(*) FROM albums", &[]),
+        c.query_one(
+            "SELECT count(*) FROM persons WHERE merged_into IS NULL AND NOT hidden AND face_count > 0",
+            &[],
+        ),
+    )?;
+    let albums: i64 = albums_row.get(0);
+    let people: i64 = people_row.get(0);
     Ok(Json(json!({
         "photos": {
             "photos": a.get::<_, i64>(0),

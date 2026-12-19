@@ -20,7 +20,7 @@ const FILTERED_TEXT_FALLBACK: usize = 24;
 /// must hold; the text that is left ranks within them.
 pub(super) async fn filtered(
     app: &AppState,
-    c: &deadpool_postgres::Object,
+    c: deadpool_postgres::Object,
     parsed: &Parsed,
     embedding: Embedding,
     debug_scores: &mut Vec<f32>,
@@ -119,6 +119,8 @@ pub(super) async fn filtered(
             .iter()
             .map(|r| r.get(0))
             .collect();
+        // Release the DB connection before awaiting the ML HTTP call and vector scan.
+        drop(c);
         let scores = match embedding.await {
             Ok(Ok(vector)) => {
                 semantic = "ok";

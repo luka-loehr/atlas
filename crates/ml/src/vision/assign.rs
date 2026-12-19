@@ -167,8 +167,8 @@ pub async fn refresh_people(tx: &Transaction<'_>, people: &[i64]) -> Result<()> 
         "UPDATE persons p SET face_count = c.n,
                 centroid = coalesce(c.a, p.centroid), look = coalesce(c.l, p.look)
          FROM (SELECT person_id, count(*) AS n,
-                      avg(embedding) FILTER (WHERE model = $2) AS a,
-                      avg(look) AS l
+                      l2_normalize(avg(embedding) FILTER (WHERE model = $2)) AS a,
+                      l2_normalize(avg(look)) AS l
                FROM faces WHERE person_id = ANY($1) GROUP BY person_id) c
          WHERE p.id = c.person_id",
         &[&people, &MODEL],

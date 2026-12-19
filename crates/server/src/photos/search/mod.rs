@@ -79,8 +79,7 @@ pub async fn search(
             "understood": [],
         })));
     }
-    let c = app.pool.get().await?;
-    let lexicon = lexicon::lexicon(&c).await?;
+    let lexicon = lexicon::cached(&app.pool).await?;
     let today = chrono::Utc::now().with_timezone(&app.cfg.tz).date_naive();
     let parsed = parse::parse(&term, &lexicon, today);
 
@@ -93,48 +92,45 @@ pub async fn search(
     // suggestions: whoever and wherever the words begin to name
     let like = format!("%{}%", util::like_escape(&term));
     let country = lexicon::country_code(&term);
-    let people_rows = c
-        .query(
-            &format!(
-                "{people}
-                 WHERE p.merged_into IS NULL AND NOT p.hidden AND (p.display_name ~* $1 OR p.id = ANY($2)) AND {VISIBLE}
-                 GROUP BY p.id ORDER BY photos DESC LIMIT 8",
-                people = people::SUMMARY
-            ),
-            &[&format!(r"\m{}", text::regex_escape(&term.to_lowercase())), &parsed.people.iter().map(|p| p.0).collect::<Vec<i64>>()],
-        )
-        .await?;
-    let place_rows = c
-        .query(
-            &format!(
-                "{places}
-                 WHERE (p.name ILIKE $1 OR p.admin1 ILIKE $1 OR ($2::text IS NOT NULL AND p.cc = $2)) AND {VISIBLE}
-                 GROUP BY p.id ORDER BY count(*) DESC LIMIT 8",
-                places = places::SUMMARY
-            ),
-            &[&like, &country],
-        )
-        .await?;
-    let album_rows = c
-        .query(
-            &format!(
-                "SELECT a.id, a.title, count(assets.id),
-                        (array_agg(assets.id ORDER BY assets.taken_at DESC NULLS LAST))[1]
-                 FROM albums a
-                 LEFT JOIN album_assets aa ON aa.album_id = a.id
-                 LEFT JOIN assets ON assets.id = aa.asset_id AND {VISIBLE}
-                 WHERE a.title ILIKE $1
-                 GROUP BY a.id ORDER BY count(assets.id) DESC LIMIT 8"
-            ),
-            &[&like],
-        )
-        .await?;
+    let people_regex = format!(r"\m{}", text::regex_escape(&term.to_lowercase()));
+    let parsed_people_ids: Vec<i64> = parsed.people.iter().map(|p| p.0).collect();
+    let people_sql = format!(
+        "{people}
+         WHERE p.merged_into IS NULL AND NOT p.hidden AND (p.display_name ~* $1 OR p.id = ANY($2)) AND {VISIBLE}
+         GROUP BY p.id ORDER BY photos DESC LIMIT 8",
+        people = people::SUMMARY
+    );
+    let place_sql = format!(
+        "{places}
+         WHERE (p.name ILIKE $1 OR p.admin1 ILIKE $1 OR ($2::text IS NOT NULL AND p.cc = $2)) AND {VISIBLE}
+         GROUP BY p.id ORDER BY count(*) DESC LIMIT 8",
+        places = places::SUMMARY
+    );
+    let album_sql = format!(
+        "SELECT a.id, a.title, count(assets.id),
+                (array_agg(assets.id ORDER BY assets.taken_at DESC NULLS LAST))[1]
+         FROM albums a
+         LEFT JOIN album_assets aa ON aa.album_id = a.id
+         LEFT JOIN assets ON assets.id = aa.asset_id AND {VISIBLE}
+         WHERE a.title ILIKE $1
+         GROUP BY a.id ORDER BY count(assets.id) DESC LIMIT 8"
+    );
+    let c = app.pool.get().await?;
+    let people_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&people_regex, &parsed_people_ids];
+    let place_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&like, &country];
+    let album_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&like];
+    let (people_rows, place_rows, album_rows) = tokio::try_join!(
+        c.query(&people_sql, people_params),
+        c.query(&place_sql, place_params),
+        c.query(&album_sql, album_params),
+    )?;
 
     let mut scores: Vec<f32> = Vec::new();
     let (mut assets, semantic) = if parsed.has_filters() {
-        filtered::filtered(&app, &c, &parsed, embedding, &mut scores).await?
+        filtered::filtered(&app, c, &parsed, embedding, &mut scores).await?
     } else {
-        open::open_search(&app, &c, &term, &parsed, embedding, &mut scores).await?
+        open::open_search(&app, c, &term, &parsed, embedding, &mut scores).await?
     };
     // relevance decides what is found; it is shown in time, newest first,
     // like the library itself

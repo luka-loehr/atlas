@@ -47,23 +47,32 @@ const MIN_COHESION: f32 = 0.45;
 /// ... and this many linked make one.
 const MIN_GROUP: usize = 3;
 
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+struct Watermark {
+    max_face_id: i64,
+    named_persons: i64,
+    merged_persons: i64,
+    hidden_persons: i64,
+    unassigned_faces: i64,
+}
+
 pub async fn run(worker: Arc<Worker>) {
-    let mut last_seen: i64 = 0;
+    let mut last_seen = Watermark::default();
     loop {
         tokio::time::sleep(EVERY).await;
-        let newest = match newest_face(&worker).await {
-            Ok(id) => id,
+        let current = match watermark(&worker).await {
+            Ok(w) => w,
             Err(e) => {
                 tracing::warn!("grouping: {e:#}");
                 continue;
             }
         };
-        if newest == last_seen {
+        if current == last_seen {
             continue;
         }
         match pass(&worker).await {
             Ok((assigned, created)) => {
-                last_seen = newest;
+                last_seen = watermark(&worker).await.unwrap_or(current);
                 if assigned + created > 0 {
                     tracing::info!(
                         "grouping: {assigned} faces assigned, {created} new people and pets"
@@ -75,11 +84,26 @@ pub async fn run(worker: Arc<Worker>) {
     }
 }
 
-async fn newest_face(worker: &Worker) -> Result<i64> {
+async fn watermark(worker: &Worker) -> Result<Watermark> {
     let c = worker.pool.get().await?;
-    Ok(c.query_one("SELECT coalesce(max(id), 0) FROM faces", &[])
-        .await?
-        .get(0))
+    let row = c
+        .query_one(
+            "SELECT
+                 (SELECT coalesce(max(id), 0) FROM faces),
+                 (SELECT count(*) FROM persons WHERE display_name IS NOT NULL AND merged_into IS NULL),
+                 (SELECT count(*) FROM persons WHERE merged_into IS NOT NULL),
+                 (SELECT count(*) FROM persons WHERE hidden),
+                 (SELECT count(*) FROM faces WHERE person_id IS NULL)",
+            &[],
+        )
+        .await?;
+    Ok(Watermark {
+        max_face_id: row.get(0),
+        named_persons: row.get(1),
+        merged_persons: row.get(2),
+        hidden_persons: row.get(3),
+        unassigned_faces: row.get(4),
+    })
 }
 
 struct Item {
@@ -123,7 +147,7 @@ async fn group_kind(worker: &Worker, kind: &str) -> Result<(usize, usize)> {
     } else {
         String::new()
     };
-    let mut c = worker.pool.get().await?;
+    let c = worker.pool.get().await?;
     // every known face: for people the vision stage's own candidates
     let known_rows = if face {
         c.query(
@@ -174,64 +198,76 @@ async fn group_kind(worker: &Worker, kind: &str) -> Result<(usize, usize)> {
         .iter()
         .map(|r| Item { id: r.get(0), vector: r.get::<_, Vector>(1).to_vec(), width: r.get(2), founder: r.get(3), vetoed: r.get(4) })
         .collect();
+    // Release the DB connection before CPU-bound clustering so the pool and
+    // Tokio worker threads stay free.
+    drop(c);
     if waiting.is_empty() {
         return Ok((0, 0));
     }
 
-    // 1. by now someone may be recognizable
-    let decisions: Vec<Option<i64>> = {
-        let (known, named) = (&known, &named);
-        parallel_map(&waiting, |item| {
-            let candidates = if face && !item.founder { named } else { known };
-            let mut neighbors: Vec<(i64, f32)> = candidates
-                .iter()
-                .filter(|(p, _)| !item.vetoed.contains(p))
-                .map(|(p, v)| (*p, dot(&item.vector, v)))
-                .collect();
-            let k = neighbors.len().min(40);
-            if k == 0 {
-                return None;
+    let (assignments, assigned, new_groups) = tokio::task::spawn_blocking(move || {
+        // 1. by now someone may be recognizable
+        let decisions: Vec<Option<i64>> = {
+            let (known, named) = (&known, &named);
+            parallel_map(&waiting, |item| {
+                let candidates = if face && !item.founder { named } else { known };
+                let mut neighbors: Vec<(i64, f32)> = candidates
+                    .iter()
+                    .filter(|(p, _)| !item.vetoed.contains(p))
+                    .map(|(p, v)| (*p, dot(&item.vector, v)))
+                    .collect();
+                let k = neighbors.len().min(40);
+                if k == 0 {
+                    return None;
+                }
+                neighbors.select_nth_unstable_by(k - 1, |a, b| b.1.total_cmp(&a.1));
+                neighbors.truncate(k);
+                let threshold = if !face {
+                    ASSIGN_ANIMAL
+                } else if !item.founder {
+                    ASSIGN_POOR_FACE
+                } else if item.width < SMALL_FACE {
+                    ASSIGN_SMALL_FACE
+                } else {
+                    ASSIGN_FACE
+                };
+                vision::decide(&neighbors, threshold, ASSIGN_MARGIN)
+            })
+        };
+        let mut assignments: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut rest = Vec::new();
+        for (item, decision) in waiting.into_iter().zip(decisions) {
+            match decision {
+                Some(person) => assignments.entry(person).or_default().push(item.id),
+                None => rest.push(item),
             }
-            neighbors.select_nth_unstable_by(k - 1, |a, b| b.1.total_cmp(&a.1));
-            neighbors.truncate(k);
-            let threshold = if !face {
-                ASSIGN_ANIMAL
-            } else if !item.founder {
-                ASSIGN_POOR_FACE
-            } else if item.width < SMALL_FACE {
-                ASSIGN_SMALL_FACE
-            } else {
-                ASSIGN_FACE
-            };
-            vision::decide(&neighbors, threshold, ASSIGN_MARGIN)
-        })
-    };
-    let mut assignments: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut rest = Vec::new();
-    for (item, decision) in waiting.into_iter().zip(decisions) {
-        match decision {
-            Some(person) => assignments.entry(person).or_default().push(item.id),
-            None => rest.push(item),
         }
+        let assigned: usize = assignments.values().map(Vec::len).sum();
+
+        // 2. the rest among themselves: only faces clear enough found someone
+        let link = if face { LINK_FACE } else { LINK_ANIMAL };
+        rest.retain(|item| !face || item.founder);
+        let new_groups: Vec<Vec<i64>> = gather(&rest, link)
+            .into_iter()
+            .filter(|g| !face || cohesion(&rest, g) >= MIN_COHESION)
+            .map(|g| g.into_iter().map(|i| rest[i].id).collect())
+            .collect();
+        (assignments, assigned, new_groups)
+    })
+    .await?;
+
+    if assignments.is_empty() && new_groups.is_empty() {
+        return Ok((0, 0));
     }
-    let assigned: usize = assignments.values().map(Vec::len).sum();
 
-    // 2. the rest among themselves: only faces clear enough found someone
-    let link = if face { LINK_FACE } else { LINK_ANIMAL };
-    rest.retain(|item| !face || item.founder);
-    let groups: Vec<Vec<usize>> = gather(&rest, link)
-        .into_iter()
-        .filter(|g| !face || cohesion(&rest, g) >= MIN_COHESION)
-        .collect();
-
+    let mut c = worker.pool.get().await?;
     let tx = c.transaction().await?;
     let mut touched: Vec<i64> = Vec::new();
     for (person, faces) in &assignments {
         attach(&tx, *person, faces).await?;
         touched.push(*person);
     }
-    for group in &groups {
-        let faces: Vec<i64> = group.iter().map(|&i| rest[i].id).collect();
+    for faces in &new_groups {
         let person: i64 = tx
             .query_one(
                 "INSERT INTO persons (kind) VALUES ($1) RETURNING id",
@@ -239,12 +275,12 @@ async fn group_kind(worker: &Worker, kind: &str) -> Result<(usize, usize)> {
             )
             .await?
             .get(0);
-        attach(&tx, person, &faces).await?;
+        attach(&tx, person, faces).await?;
         touched.push(person);
     }
     vision::refresh_people(&tx, &touched).await?;
     tx.commit().await?;
-    Ok((assigned, groups.len()))
+    Ok((assigned, new_groups.len()))
 }
 
 /// Faces go to a person: their rows, the graph, a cover if there is none.

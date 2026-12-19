@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::{DateTime, NaiveDate, Utc};
+
 use super::parse::Parsed;
 use super::text::text_pattern;
 use super::vectors::Hit;
@@ -30,7 +32,7 @@ const STRUCTURED_LIMIT: i64 = 2000;
 /// names, filenames and the text in images, then what the photos look like.
 pub(super) async fn open_search(
     app: &AppState,
-    c: &deadpool_postgres::Object,
+    c: deadpool_postgres::Object,
     term: &str,
     parsed: &Parsed,
     embedding: Embedding,
@@ -38,9 +40,18 @@ pub(super) async fn open_search(
 ) -> ApiResult<(Columns, &'static str)> {
     let like = format!("%{}%", util::like_escape(term));
     let text_like = text_pattern(&parsed.text.clone().unwrap_or_else(|| term.to_string()));
-    let year =
-        (term.len() == 4 && term.chars().all(|ch| ch.is_ascii_digit())).then(|| term.to_string());
-    // ranked: person, place, album, text in the image, then filename / year
+    let year_range: Option<(DateTime<Utc>, DateTime<Utc>)> = (term.len() == 4
+        && term.chars().all(|ch| ch.is_ascii_digit()))
+    .then(|| term.parse::<i32>().ok())
+    .flatten()
+    .and_then(|y| {
+        let start = NaiveDate::from_ymd_opt(y, 1, 1)?.and_hms_opt(0, 0, 0)?;
+        let end = NaiveDate::from_ymd_opt(y + 1, 1, 1)?.and_hms_opt(0, 0, 0)?;
+        Some((start.and_utc(), end.and_utc()))
+    });
+    let year_start = year_range.map(|(s, _)| s);
+    let year_end = year_range.map(|(_, e)| e);
+    // ranked: text in the image, then filename / year
     let rows = c
         .query(
             &format!(
@@ -51,7 +62,8 @@ pub(super) async fn open_search(
                      SELECT t.asset_id AS id, 3 AS rank FROM asset_text t WHERE lower(t.text) ~ $2
                    UNION ALL
                      SELECT a.id, 4 FROM assets a
-                     WHERE a.orig_name ILIKE $1 OR ($3::text IS NOT NULL AND to_char(a.taken_at, 'YYYY') = $3)
+                     WHERE a.orig_name ILIKE $1
+                        OR ($3::timestamptz IS NOT NULL AND a.taken_at >= $3 AND a.taken_at < $4)
                  ), best AS (
                      SELECT id, min(rank) AS rank FROM hits GROUP BY id
                  )
@@ -60,29 +72,26 @@ pub(super) async fn open_search(
                  ORDER BY best.rank, assets.taken_at DESC NULLS LAST
                  LIMIT {STRUCTURED_LIMIT}"
             ),
-            &[&like, &text_like, &year],
+            &[&like, &text_like, &year_start, &year_end],
         )
         .await?;
+    // Release the DB connection before awaiting the ML HTTP call and vector scan.
+    drop(c);
 
     let mut assets = Columns::default();
     let mut seen = HashSet::with_capacity(rows.len());
-    let mut named_hits = 0;
     for row in &rows {
-        if row.get::<_, i32>(9) <= 2 {
-            named_hits += 1;
-        }
         let item = Item::from_row(row, app.cfg.tz);
         seen.insert(item.id.clone());
         assets.push(item);
         debug_scores.push(99.0);
     }
 
-    // a query that names a person, place, album or year outright is answered
-    // by those; what the photos look like only adds noise behind hundreds of
-    // exact matches
+    // a query that names a year outright is answered by those; what the photos
+    // look like only adds noise behind hundreds of exact matches
     let semantic = match embedding {
         None => "skipped",
-        Some(embedding) if named_hits >= 60 || year.is_some() => {
+        Some(embedding) if year_range.is_some() => {
             embedding.abort();
             "skipped"
         }
@@ -116,6 +125,7 @@ pub(super) async fn open_search(
                     .collect();
                 if !wanted.is_empty() {
                     let ids: Vec<&str> = wanted.iter().map(|id| id.as_str()).collect();
+                    let c = app.pool.get().await?;
                     let found = c
                         .query(
                             &format!("SELECT {COLS} FROM assets WHERE id = ANY($1) AND {VISIBLE}"),
