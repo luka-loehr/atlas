@@ -113,7 +113,14 @@ struct PhotoClient: Sendable {
 
     static let decoder: JSONDecoder = {
         let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
+        d.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            if let date = try? Date(text, strategy: .iso8601) { return date }
+            // fractional seconds
+            let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if let date = try? Date(text, strategy: style) { return date }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad date \(text)"))
+        }
         return d
     }()
 

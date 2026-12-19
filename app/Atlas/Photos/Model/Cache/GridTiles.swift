@@ -47,6 +47,7 @@ final class GridTiles: @unchecked Sendable {
     /// from the disk while scrolling. Mapped again after the builder
     /// appended.
     private var mapped: NSData?
+    private var advisedLength = 0
     private var dirty = false
     private var building: Task<Void, Never>?
     private let log = Logger(subsystem: "com.lukaloehr.atlas", category: "GridTiles")
@@ -125,7 +126,7 @@ final class GridTiles: @unchecked Sendable {
 
     /// Whether `id` has its mini and its sharp tile.
     func has(_ id: String) -> Bool {
-        lock.withLock { slots[id] != nil } && FileManager.default.fileExists(atPath: sharpURL(id).path)
+        lock.withLock { slots[id] != nil }
     }
 
     /// How many photos have their tiles.
@@ -262,12 +263,31 @@ final class GridTiles: @unchecked Sendable {
 
     private func remap() {
         let fresh = try? NSData(contentsOf: miniURL, options: .alwaysMapped)
-        lock.withLock { mapped = fresh }
-        guard let fresh, fresh.length > 0 else { return }
-        // into the page cache now, in one sequential read, rather than one
-        // page fault per cell while scrolling
+        let adviseRange: (offset: Int, length: Int)? = lock.withLock {
+            mapped = fresh
+            guard let fresh, fresh.length > 0 else {
+                advisedLength = 0
+                return nil
+            }
+            let start = min(advisedLength, fresh.length)
+            let delta = fresh.length - start
+            advisedLength = fresh.length
+            guard delta > 0 else { return nil }
+            return (start, delta)
+        }
+        guard let fresh, let (offset, length) = adviseRange else { return }
+        // On initial open, advise the whole file into the page cache in one
+        // sequential read; on subsequent remaps after appending, only advise
+        // the newly appended byte range (page-aligned for madvise(2)).
+        let pageSize = Int(getpagesize())
+        let alignedOffset = pageSize > 0 ? (offset / pageSize) * pageSize : offset
+        let alignedLength = length + (offset - alignedOffset)
         DispatchQueue.global(qos: .utility).async {
-            _ = madvise(UnsafeMutableRawPointer(mutating: fresh.bytes), fresh.length, MADV_WILLNEED)
+            _ = madvise(
+                UnsafeMutableRawPointer(mutating: fresh.bytes.advanced(by: alignedOffset)),
+                alignedLength,
+                MADV_WILLNEED
+            )
         }
     }
 

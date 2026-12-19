@@ -5,10 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use atlas_common::crypto::{md5_hex, sha256_hex};
+use atlas_common::crypto::{ct_eq, hex_encode, hmac_sha256};
 use atlas_common::models::{ListObjectsResponse, ObjectInfo, PutObjectResponse};
 use atlas_common::s3::{
-    STREAMING_SHA256_PAYLOAD, STREAMING_UNSIGNED_PAYLOAD_TRAILER, decode_aws_chunked_bytes,
+    ChunkSigContext, EMPTY_SHA256, STREAMING_SHA256_PAYLOAD, STREAMING_UNSIGNED_PAYLOAD_TRAILER,
+    derive_signing_key, parse_authorization_header,
 };
 use atlas_common::validate::normalize_object_key;
 use axum::body::Body;
@@ -91,51 +92,360 @@ pub struct StreamedTemp {
     pub size: u64,
 }
 
-/// Streams an HTTP request body to disk (decoding `aws-chunked` if `x-amz-content-sha256`
-/// uses `STREAMING-AWS4-HMAC-SHA256-PAYLOAD`), computing both SHA-256 and MD5 on the fly.
+pub struct OwnedChunkSigContext {
+    pub signing_key: [u8; 32],
+    pub amz_date: String,
+    pub scope_str: String,
+    pub seed_signature: String,
+}
+
+impl OwnedChunkSigContext {
+    pub fn as_ref(&self) -> ChunkSigContext<'_> {
+        ChunkSigContext {
+            signing_key: &self.signing_key,
+            amz_date: &self.amz_date,
+            scope_str: &self.scope_str,
+            seed_signature: &self.seed_signature,
+        }
+    }
+}
+
+/// Resolves the SigV4 chunk signing context when `x-amz-content-sha256` is
+/// `STREAMING-AWS4-HMAC-SHA256-PAYLOAD`. Returns `Ok(None)` for non-chunked or
+/// unsigned streaming uploads.
+pub async fn resolve_chunk_sig_context(
+    app: &App,
+    headers: &HeaderMap,
+) -> ApiResult<Option<OwnedChunkSigContext>> {
+    let is_signed_streaming = headers
+        .get("x-amz-content-sha256")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == STREAMING_SHA256_PAYLOAD);
+    if !is_signed_streaming {
+        return Ok(None);
+    }
+
+    let auth_val = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(ApiError::Forbidden("SignatureDoesNotMatch"))?;
+    let parsed = parse_authorization_header(auth_val)
+        .map_err(|_| ApiError::Forbidden("SignatureDoesNotMatch"))?;
+    let amz_date = headers
+        .get("x-amz-date")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or(ApiError::Forbidden("SignatureDoesNotMatch"))?;
+
+    let key = app
+        .iam
+        .cache
+        .lookup(
+            &app.pool,
+            &app.cfg.token,
+            app.cfg.default_key_rps,
+            app.cfg.default_key_burst,
+            &parsed.scope.access_key_id,
+        )
+        .await?
+        .ok_or(ApiError::Forbidden("SignatureDoesNotMatch"))?;
+
+    let signing_key = derive_signing_key(
+        &key.secret_plain,
+        &parsed.scope.date,
+        &parsed.scope.region,
+        &parsed.scope.service,
+    );
+    let scope_str = format!(
+        "{}/{}/{}/aws4_request",
+        parsed.scope.date, parsed.scope.region, parsed.scope.service
+    );
+    Ok(Some(OwnedChunkSigContext {
+        signing_key,
+        amz_date,
+        scope_str,
+        seed_signature: parsed.signature,
+    }))
+}
+
+const MAX_CHUNK_HEADER_LINE: usize = 8 * 1024;
+const MAX_TRAILER_BYTES: usize = 64 * 1024;
+
+fn parse_chunk_header_line(line: &[u8]) -> ApiResult<(u64, Option<String>)> {
+    let line_str = std::str::from_utf8(line)
+        .map_err(|_| ApiError::BadRequest("malformed aws-chunked body"))?;
+    let mut parts = line_str.split(';');
+    let size_hex = parts.next().unwrap_or("").trim();
+    if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::BadRequest("malformed aws-chunked body"));
+    }
+    let chunk_size = u64::from_str_radix(size_hex, 16)
+        .map_err(|_| ApiError::BadRequest("malformed aws-chunked body"))?;
+    let mut claimed_sig: Option<String> = None;
+    for ext in parts {
+        if let Some(s) = ext.trim().strip_prefix("chunk-signature=") {
+            claimed_sig = Some(s.trim().to_string());
+        }
+    }
+    Ok((chunk_size, claimed_sig))
+}
+
+fn verify_chunk_signature(
+    ctx: &ChunkSigContext<'_>,
+    prev_sig: &str,
+    claimed_sig: Option<&str>,
+    chunk_sha256_hex: &str,
+) -> ApiResult<String> {
+    let claimed = claimed_sig
+        .ok_or(ApiError::Forbidden("SignatureDoesNotMatch"))?
+        .to_ascii_lowercase();
+    let sts = format!(
+        "AWS4-HMAC-SHA256-PAYLOAD\n{}\n{}\n{}\n{}\n{}",
+        ctx.amz_date, ctx.scope_str, prev_sig, EMPTY_SHA256, chunk_sha256_hex
+    );
+    let expected = hex_encode(&hmac_sha256(ctx.signing_key, sts.as_bytes()));
+    if !ct_eq(expected.as_bytes(), claimed.as_bytes()) {
+        return Err(ApiError::Forbidden("SignatureDoesNotMatch"));
+    }
+    Ok(expected)
+}
+
+enum ChunkDecodeState {
+    HeaderLine,
+    Data {
+        remaining: u64,
+        claimed_sig: Option<String>,
+        chunk_sha: Sha256,
+    },
+    DataCrlf {
+        cr_seen: bool,
+    },
+    Trailers {
+        total_trailer_bytes: usize,
+    },
+    Done,
+}
+
+async fn stream_aws_chunked_to_file(
+    body: Body,
+    file: &mut tokio::fs::File,
+    max_bytes: u64,
+    sig_ctx: Option<&ChunkSigContext<'_>>,
+) -> ApiResult<(String, String, u64)> {
+    let mut obj_sha = Sha256::new();
+    let mut obj_md5 = Md5::new();
+    let mut total_size = 0u64;
+    let mut line_buf: Vec<u8> = Vec::with_capacity(128);
+    let mut prev_sig = sig_ctx.map(|c| c.seed_signature.to_ascii_lowercase());
+    let mut state = ChunkDecodeState::HeaderLine;
+    let mut stream = body.into_data_stream();
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| ApiError::BadRequest("upload stream interrupted"))?;
+        let mut slice: &[u8] = &chunk;
+        while !slice.is_empty() {
+            match &mut state {
+                ChunkDecodeState::HeaderLine => {
+                    if let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
+                        let before_nl = &slice[..nl_pos];
+                        if line_buf.len() + before_nl.len() > MAX_CHUNK_HEADER_LINE + 1 {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        line_buf.extend_from_slice(before_nl);
+                        slice = &slice[nl_pos + 1..];
+
+                        if line_buf.pop() != Some(b'\r') {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        let (chunk_size, claimed_sig) = parse_chunk_header_line(&line_buf)?;
+                        line_buf.clear();
+
+                        if chunk_size == 0 {
+                            if let (Some(ctx), Some(prev)) = (sig_ctx, prev_sig.as_deref()) {
+                                let next_sig = verify_chunk_signature(
+                                    ctx,
+                                    prev,
+                                    claimed_sig.as_deref(),
+                                    EMPTY_SHA256,
+                                )?;
+                                prev_sig = Some(next_sig);
+                            }
+                            state = ChunkDecodeState::Trailers {
+                                total_trailer_bytes: 0,
+                            };
+                        } else {
+                            if total_size
+                                .checked_add(chunk_size)
+                                .is_none_or(|s| s > max_bytes)
+                            {
+                                return Err(ApiError::TooLarge);
+                            }
+                            state = ChunkDecodeState::Data {
+                                remaining: chunk_size,
+                                claimed_sig,
+                                chunk_sha: Sha256::new(),
+                            };
+                        }
+                    } else {
+                        if line_buf.len() + slice.len() > MAX_CHUNK_HEADER_LINE + 1 {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        line_buf.extend_from_slice(slice);
+                        slice = &[];
+                    }
+                }
+                ChunkDecodeState::Data {
+                    remaining,
+                    claimed_sig,
+                    chunk_sha,
+                } => {
+                    let take = (*remaining).min(slice.len() as u64) as usize;
+                    let data = &slice[..take];
+                    total_size += take as u64;
+                    if total_size > max_bytes {
+                        return Err(ApiError::TooLarge);
+                    }
+                    obj_sha.update(data);
+                    obj_md5.update(data);
+                    if sig_ctx.is_some() {
+                        chunk_sha.update(data);
+                    }
+                    file.write_all(data).await?;
+                    slice = &slice[take..];
+                    *remaining -= take as u64;
+                    if *remaining == 0 {
+                        if let (Some(ctx), Some(prev)) = (sig_ctx, prev_sig.as_deref()) {
+                            let chunk_hash = util::hex(&chunk_sha.finalize_reset());
+                            let next_sig = verify_chunk_signature(
+                                ctx,
+                                prev,
+                                claimed_sig.as_deref(),
+                                &chunk_hash,
+                            )?;
+                            prev_sig = Some(next_sig);
+                        }
+                        state = ChunkDecodeState::DataCrlf { cr_seen: false };
+                    }
+                }
+                ChunkDecodeState::DataCrlf { cr_seen } => {
+                    if !*cr_seen {
+                        if slice[0] != b'\r' {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        *cr_seen = true;
+                        slice = &slice[1..];
+                    }
+                    if !slice.is_empty() {
+                        if slice[0] != b'\n' {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        slice = &slice[1..];
+                        state = ChunkDecodeState::HeaderLine;
+                    }
+                }
+                ChunkDecodeState::Trailers {
+                    total_trailer_bytes,
+                } => {
+                    if let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
+                        let before_nl = &slice[..nl_pos];
+                        *total_trailer_bytes =
+                            total_trailer_bytes.saturating_add(before_nl.len() + 1);
+                        if *total_trailer_bytes > MAX_TRAILER_BYTES
+                            || line_buf.len() + before_nl.len() > MAX_CHUNK_HEADER_LINE + 1
+                        {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        line_buf.extend_from_slice(before_nl);
+                        slice = &slice[nl_pos + 1..];
+                        if line_buf.pop() != Some(b'\r') {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        let empty_line = line_buf.is_empty();
+                        line_buf.clear();
+                        if empty_line {
+                            state = ChunkDecodeState::Done;
+                        }
+                    } else {
+                        *total_trailer_bytes = total_trailer_bytes.saturating_add(slice.len());
+                        if *total_trailer_bytes > MAX_TRAILER_BYTES
+                            || line_buf.len() + slice.len() > MAX_CHUNK_HEADER_LINE + 1
+                        {
+                            return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                        }
+                        line_buf.extend_from_slice(slice);
+                        slice = &[];
+                    }
+                }
+                ChunkDecodeState::Done => {
+                    return Err(ApiError::BadRequest("malformed aws-chunked body"));
+                }
+            }
+        }
+    }
+
+    match state {
+        ChunkDecodeState::Done => {}
+        ChunkDecodeState::Trailers { .. } if line_buf.is_empty() => {}
+        _ => return Err(ApiError::BadRequest("malformed aws-chunked body")),
+    }
+
+    file.sync_all().await?;
+    Ok((
+        util::hex(&obj_sha.finalize()),
+        util::hex(&obj_md5.finalize()),
+        total_size,
+    ))
+}
+
+/// Streams an HTTP request body to disk (decoding `aws-chunked` in constant memory if
+/// `x-amz-content-sha256` uses `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` or
+/// `STREAMING-UNSIGNED-PAYLOAD-TRAILER`, verifying chained chunk signatures when signed),
+/// computing both SHA-256 and MD5 incrementally.
 pub async fn stream_body_to_temp(
     body: Body,
     headers: &HeaderMap,
     temp_dir: &Path,
     max_bytes: u64,
+    sig_ctx: Option<&ChunkSigContext<'_>>,
 ) -> ApiResult<StreamedTemp> {
-    tokio::fs::create_dir_all(temp_dir).await?;
-    let path = temp_dir.join(util::temp_name("s3put"));
-
-    let is_aws_chunked = headers
+    let content_sha = headers
         .get("x-amz-content-sha256")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == STREAMING_SHA256_PAYLOAD || v == STREAMING_UNSIGNED_PAYLOAD_TRAILER)
+        .map(str::trim);
+    let is_signed_streaming = content_sha == Some(STREAMING_SHA256_PAYLOAD);
+    let is_aws_chunked = is_signed_streaming
+        || content_sha == Some(STREAMING_UNSIGNED_PAYLOAD_TRAILER)
         || headers
             .get(header::CONTENT_ENCODING)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("aws-chunked"));
 
+    if is_signed_streaming && sig_ctx.is_none() {
+        return Err(ApiError::Forbidden("SignatureDoesNotMatch"));
+    }
+
+    tokio::fs::create_dir_all(temp_dir).await?;
+    let path = temp_dir.join(util::temp_name("s3put"));
+
     if is_aws_chunked {
-        // Stream into bounded buffer or chunk-frame state machine
-        let mut raw = Vec::new();
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ApiError::BadRequest("upload stream interrupted"))?;
-            if (raw.len() + chunk.len()) as u64 > max_bytes.saturating_add(16 * 1024 * 1024) {
-                return Err(ApiError::TooLarge);
+        let mut file = tokio::fs::File::create(&path).await?;
+        let res = stream_aws_chunked_to_file(body, &mut file, max_bytes, sig_ctx).await;
+        match res {
+            Ok((sha256, md5, size)) => {
+                return Ok(StreamedTemp {
+                    path,
+                    sha256,
+                    md5,
+                    size,
+                });
             }
-            raw.extend_from_slice(&chunk);
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(e);
+            }
         }
-        let decoded = decode_aws_chunked_bytes(&raw)
-            .map_err(|_| ApiError::BadRequest("malformed aws-chunked body"))?;
-        if decoded.len() as u64 > max_bytes {
-            return Err(ApiError::TooLarge);
-        }
-        let sha256 = sha256_hex(&decoded);
-        let md5 = md5_hex(&decoded);
-        tokio::fs::write(&path, &decoded).await?;
-        return Ok(StreamedTemp {
-            path,
-            sha256,
-            md5,
-            size: decoded.len() as u64,
-        });
     }
 
     let mut file = tokio::fs::File::create(&path).await?;
@@ -321,8 +631,16 @@ pub async fn put_object_streaming(
     }
 
     let meta = extract_custom_metadata(headers)?;
+    let sig_ctx = resolve_chunk_sig_context(app, headers).await?;
     let temp_dir = app.cfg.blobs_dir().join(".incoming");
-    let streamed = stream_body_to_temp(body, headers, &temp_dir, app.cfg.max_upload).await?;
+    let streamed = stream_body_to_temp(
+        body,
+        headers,
+        &temp_dir,
+        app.cfg.max_upload,
+        sig_ctx.as_ref().map(OwnedChunkSigContext::as_ref).as_ref(),
+    )
+    .await?;
     let etag = format!("\"{}\"", streamed.md5);
     let ct = headers
         .get(header::CONTENT_TYPE)
@@ -900,4 +1218,193 @@ pub async fn gc_unreferenced_blobs(app: &App, hashes: &[String]) -> ApiResult<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atlas_common::crypto::{md5_hex, sha256_hex};
+    use bytes::Bytes;
+
+    fn sign_chunk(ctx: &ChunkSigContext<'_>, prev_sig: &str, payload: &[u8]) -> String {
+        let sts = format!(
+            "AWS4-HMAC-SHA256-PAYLOAD\n{}\n{}\n{}\n{}\n{}",
+            ctx.amz_date,
+            ctx.scope_str,
+            prev_sig,
+            EMPTY_SHA256,
+            sha256_hex(payload)
+        );
+        hex_encode(&hmac_sha256(ctx.signing_key, sts.as_bytes()))
+    }
+
+    fn build_signed_aws_chunked(ctx: &ChunkSigContext<'_>, chunks: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut prev = ctx.seed_signature.to_ascii_lowercase();
+        for c in chunks {
+            let sig = sign_chunk(ctx, &prev, c);
+            out.extend_from_slice(format!("{:x};chunk-signature={sig}\r\n", c.len()).as_bytes());
+            out.extend_from_slice(c);
+            out.extend_from_slice(b"\r\n");
+            prev = sig;
+        }
+        let final_sig = sign_chunk(ctx, &prev, b"");
+        out.extend_from_slice(format!("0;chunk-signature={final_sig}\r\n\r\n").as_bytes());
+        out
+    }
+
+    fn fragmented_body(raw: &[u8], frame_size: usize) -> Body {
+        let frames: Vec<Result<Bytes, std::io::Error>> = raw
+            .chunks(frame_size)
+            .map(|c| Ok(Bytes::copy_from_slice(c)))
+            .collect();
+        Body::from_stream(futures_util::stream::iter(frames))
+    }
+
+    fn test_temp_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "atlas-s3-chunked-{name}-{}",
+            util::temp_name("dir")
+        ))
+    }
+
+    #[tokio::test]
+    async fn streams_and_verifies_multi_chunk_signed_aws_chunked() {
+        let signing_key = derive_signing_key("secret-key", "20261219", "us-east-1", "s3");
+        let seed_sig = sha256_hex(b"seed-signature");
+        let ctx = ChunkSigContext {
+            signing_key: &signing_key,
+            amz_date: "20261219T120000Z",
+            scope_str: "20261219/us-east-1/s3/aws4_request",
+            seed_signature: &seed_sig,
+        };
+
+        let part1 = b"Hello, streaming ";
+        let part2 = b"aws-chunked ";
+        let part3 = b"world with SigV4 verification!";
+        let wire = build_signed_aws_chunked(&ctx, &[part1, part2, part3]);
+
+        let mut expected_plain = Vec::new();
+        expected_plain.extend_from_slice(part1);
+        expected_plain.extend_from_slice(part2);
+        expected_plain.extend_from_slice(part3);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-amz-content-sha256",
+            HeaderValue::from_static(STREAMING_SHA256_PAYLOAD),
+        );
+
+        let dir = test_temp_dir("signed-ok");
+        // Feed 3-byte frames to exercise splitting across headers, payloads, and CRLFs.
+        let streamed = stream_body_to_temp(
+            fragmented_body(&wire, 3),
+            &headers,
+            &dir,
+            1024 * 1024,
+            Some(&ctx),
+        )
+        .await
+        .expect("valid signed aws-chunked stream should succeed");
+
+        assert_eq!(streamed.size, expected_plain.len() as u64);
+        assert_eq!(streamed.sha256, sha256_hex(&expected_plain));
+        assert_eq!(streamed.md5, md5_hex(&expected_plain));
+        let on_disk = tokio::fs::read(&streamed.path).await.unwrap();
+        assert_eq!(on_disk, expected_plain);
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_chunk_signature_and_cleans_up_temp_file() {
+        let signing_key = derive_signing_key("secret-key", "20261219", "us-east-1", "s3");
+        let seed_sig = sha256_hex(b"seed-signature");
+        let ctx = ChunkSigContext {
+            signing_key: &signing_key,
+            amz_date: "20261219T120000Z",
+            scope_str: "20261219/us-east-1/s3/aws4_request",
+            seed_signature: &seed_sig,
+        };
+
+        // Tamper with a chunk signature
+        let mut wire = build_signed_aws_chunked(&ctx, &[b"chunk-one", b"chunk-two"]);
+        let sig_pos = wire
+            .windows(b"chunk-signature=".len())
+            .position(|w| w == b"chunk-signature=")
+            .unwrap()
+            + b"chunk-signature=".len();
+        wire[sig_pos] = if wire[sig_pos] == b'0' { b'1' } else { b'0' };
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-amz-content-sha256",
+            HeaderValue::from_static(STREAMING_SHA256_PAYLOAD),
+        );
+
+        let dir = test_temp_dir("signed-bad");
+        let err = stream_body_to_temp(
+            fragmented_body(&wire, 5),
+            &headers,
+            &dir,
+            1024 * 1024,
+            Some(&ctx),
+        )
+        .await
+        .err()
+        .expect("tampered chunk signature must fail");
+
+        assert!(
+            matches!(err, ApiError::Forbidden("SignatureDoesNotMatch")),
+            "expected 403 SignatureDoesNotMatch, got {err:?}"
+        );
+
+        // Temp file must have been removed on failure
+        let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_none());
+
+        // Missing sig_ctx when STREAMING-AWS4-HMAC-SHA256-PAYLOAD is set must also fail with 403
+        let valid_wire = build_signed_aws_chunked(&ctx, &[b"hello"]);
+        let err_missing =
+            stream_body_to_temp(Body::from(valid_wire), &headers, &dir, 1024 * 1024, None)
+                .await
+                .err()
+                .expect("signed streaming without sig_ctx must fail");
+        assert!(matches!(
+            err_missing,
+            ApiError::Forbidden("SignatureDoesNotMatch")
+        ));
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn streams_unsigned_aws_chunked_with_trailers() {
+        let wire = b"5\r\nhello\r\n6\r\n world\r\n0\r\nx-amz-checksum-crc32:DUoRhQ==\r\n\r\n";
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-amz-content-sha256",
+            HeaderValue::from_static(STREAMING_UNSIGNED_PAYLOAD_TRAILER),
+        );
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("aws-chunked"),
+        );
+
+        let dir = test_temp_dir("unsigned-ok");
+        // Feed 1 byte at a time to thoroughly test boundary handling
+        let streamed =
+            stream_body_to_temp(fragmented_body(wire, 1), &headers, &dir, 1024 * 1024, None)
+                .await
+                .expect("unsigned aws-chunked with trailers should succeed");
+
+        assert_eq!(streamed.size, 11);
+        assert_eq!(streamed.sha256, sha256_hex(b"hello world"));
+        assert_eq!(streamed.md5, md5_hex(b"hello world"));
+        let on_disk = tokio::fs::read(&streamed.path).await.unwrap();
+        assert_eq!(on_disk, b"hello world");
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
 }

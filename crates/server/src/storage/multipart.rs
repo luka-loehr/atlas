@@ -2,6 +2,7 @@
 //! `abort`, `list_uploads`, `list_parts`).
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use atlas_common::crypto::{generate_prefixed_id, hex_decode, md5_hex};
@@ -13,10 +14,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::buckets::bucket_exists;
-use super::objects::{commit_object_from_temp, extract_custom_metadata, stream_body_to_temp};
+use super::objects::{
+    OwnedChunkSigContext, commit_object_from_temp, extract_custom_metadata,
+    resolve_chunk_sig_context, stream_body_to_temp,
+};
 use crate::drive::mime_for;
 use crate::iam::Principal;
 use crate::{ApiError, ApiResult, App, util};
@@ -139,7 +142,15 @@ pub async fn upload_part(
     }
     drop(c);
 
-    let streamed = stream_body_to_temp(body, headers, &dir, app.cfg.max_upload).await?;
+    let sig_ctx = resolve_chunk_sig_context(app, headers).await?;
+    let streamed = stream_body_to_temp(
+        body,
+        headers,
+        &dir,
+        app.cfg.max_upload,
+        sig_ctx.as_ref().map(OwnedChunkSigContext::as_ref).as_ref(),
+    )
+    .await?;
     let final_part_path = dir.join(format!("part-{part_number:05}"));
     tokio::fs::rename(&streamed.path, &final_part_path).await?;
     let etag = format!("\"{}\"", streamed.md5);
@@ -255,43 +266,58 @@ pub async fn complete_multipart(
             .collect()
     };
 
-    // Stream parts sequentially into incoming temp file while computing overall SHA-256 & S3 Multipart ETag
+    // Stream parts sequentially into incoming temp file while computing overall SHA-256 & S3 Multipart ETag.
+    // Offload blocking file I/O and CPU-intensive SHA-256 hashing to Tokio's blocking pool.
     let temp_dir = app.cfg.blobs_dir().join(".incoming");
     tokio::fs::create_dir_all(&temp_dir).await?;
     let combined_temp = temp_dir.join(util::temp_name("mpucomplete"));
-    let mut out_file = tokio::fs::File::create(&combined_temp).await?;
-    let mut sha = Sha256::new();
-    let mut concat_md5_raw = Vec::with_capacity(ordered.len() * 16);
-    let mut total_size = 0u64;
-    let mut buf = vec![0u8; 256 * 1024];
+    let max_upload = app.cfg.max_upload;
+    let combined_for_task = combined_temp.clone();
 
-    for (_pn, part_etag, part_path) in &ordered {
-        let raw_md5 = hex_decode(part_etag.trim_matches('"')).unwrap_or_default();
-        concat_md5_raw.extend_from_slice(&raw_md5);
+    let (full_sha, mpu_etag, total_size) =
+        tokio::task::spawn_blocking(move || -> ApiResult<(String, String, u64)> {
+            let mut out_file = std::fs::File::create(&combined_for_task)?;
+            let mut sha = Sha256::new();
+            let mut concat_md5_raw = Vec::with_capacity(ordered.len() * 16);
+            let mut total_size = 0u64;
+            let mut buf = vec![0u8; 256 * 1024];
 
-        let mut pf = tokio::fs::File::open(part_path)
-            .await
-            .map_err(|_| ApiError::BadRequest("missing uploaded part file"))?;
-        loop {
-            let n = pf.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            total_size += n as u64;
-            if total_size > app.cfg.max_upload {
+            let res: ApiResult<()> = (|| {
+                for (_pn, part_etag, part_path) in &ordered {
+                    let raw_md5 = hex_decode(part_etag.trim_matches('"')).unwrap_or_default();
+                    concat_md5_raw.extend_from_slice(&raw_md5);
+
+                    let mut pf = std::fs::File::open(part_path)
+                        .map_err(|_| ApiError::BadRequest("missing uploaded part file"))?;
+                    loop {
+                        let n = pf.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        total_size += n as u64;
+                        if total_size > max_upload {
+                            return Err(ApiError::TooLarge);
+                        }
+                        sha.update(&buf[..n]);
+                        out_file.write_all(&buf[..n])?;
+                    }
+                }
+                out_file.sync_all()?;
+                Ok(())
+            })();
+
+            if let Err(e) = res {
                 drop(out_file);
-                let _ = tokio::fs::remove_file(&combined_temp).await;
-                return Err(ApiError::TooLarge);
+                let _ = std::fs::remove_file(&combined_for_task);
+                return Err(e);
             }
-            sha.update(&buf[..n]);
-            out_file.write_all(&buf[..n]).await?;
-        }
-    }
-    out_file.sync_all().await?;
-    drop(out_file);
 
-    let full_sha = util::hex(&sha.finalize());
-    let mpu_etag = format!("\"{}-{}\"", md5_hex(&concat_md5_raw), ordered.len());
+            let full_sha = util::hex(&sha.finalize());
+            let mpu_etag = format!("\"{}-{}\"", md5_hex(&concat_md5_raw), ordered.len());
+            Ok((full_sha, mpu_etag, total_size))
+        })
+        .await
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("multipart concat task failed: {e}")))??;
 
     let mut meta = BTreeMap::new();
     if let Some(obj) = meta_val.as_object() {
