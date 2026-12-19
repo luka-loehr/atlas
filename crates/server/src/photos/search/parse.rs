@@ -555,11 +555,11 @@ mod tests {
         };
         let lex = Lexicon {
             people: vec![
-                p(25, "Luka Löhr", 6346, true),
-                p(84, "Andelka Löhr", 1795, false),
-                p(148, "Carla Johanna Jette Straub", 291, false),
-                p(195, "Florentine Marek", 854, false),
-                p(125, "Anne Baßler Alonso", 40, false),
+                p(25, "Alex Böhm", 6346, true),
+                p(84, "Maya Böhm", 1795, false),
+                p(148, "Clara Johanna Lena Weber", 291, false),
+                p(195, "Florian Kraft", 854, false),
+                p(125, "Anne Baßler", 40, false),
             ],
             places: vec![PlaceName {
                 name: "Spain".into(),
@@ -569,50 +569,50 @@ mod tests {
         };
 
         // First name alone matches full name
-        assert_eq!(ids(&parse("Luka", &lex, today())), vec![25]);
-        assert_eq!(ids(&parse("Andelka", &lex, today())), vec![84]);
+        assert_eq!(ids(&parse("Alex", &lex, today())), vec![25]);
+        assert_eq!(ids(&parse("Maya", &lex, today())), vec![84]);
 
         // Two first names without connector match BOTH people, not one fake name
-        let both = parse("Luka Andelka", &lex, today());
+        let both = parse("Alex Maya", &lex, today());
         assert_eq!(ids(&both), vec![25, 84]);
         assert_eq!(both.text, None);
 
         // Full name + first name matches both without duplicating
-        let full_plus_first = parse("Luka Löhr Andelka", &lex, today());
+        let full_plus_first = parse("Alex Böhm Maya", &lex, today());
         assert_eq!(ids(&full_plus_first), vec![25, 84]);
         assert_eq!(full_plus_first.text, None);
 
-        // Umlauts and digraph transliterations (Löhr / Lohr / Loehr / Bassler)
-        assert_eq!(ids(&parse("Luka Lohr", &lex, today())), vec![25]);
-        assert_eq!(ids(&parse("Luka Loehr", &lex, today())), vec![25]);
+        // Umlauts and digraph transliterations (Böhm / Bohm / Boehm / Bassler)
+        assert_eq!(ids(&parse("Alex Bohm", &lex, today())), vec![25]);
+        assert_eq!(ids(&parse("Alex Boehm", &lex, today())), vec![25]);
         assert_eq!(ids(&parse("Anne Bassler", &lex, today())), vec![125]);
 
         // Half-names / prefixes + multi-person combo + semantic text
-        let partial = parse("Luka Ande beach", &lex, today());
-        assert_eq!(ids(&partial), vec![25, 84]);
+        let partial = parse("Alex Flor beach", &lex, today());
+        assert_eq!(ids(&partial), vec![25, 195]);
         assert_eq!(partial.text.as_deref(), Some("beach"));
 
         // Surname-only and first+last skipping middle names
-        assert_eq!(ids(&parse("Marek", &lex, today())), vec![195]);
-        assert_eq!(ids(&parse("Carla Straub", &lex, today())), vec![148]);
-        assert_eq!(ids(&parse("Jette", &lex, today())), vec![148]);
+        assert_eq!(ids(&parse("Kraft", &lex, today())), vec![195]);
+        assert_eq!(ids(&parse("Clara Weber", &lex, today())), vec![148]);
+        assert_eq!(ids(&parse("Lena", &lex, today())), vec![148]);
 
         // Places are never stolen by partial person matching
-        let in_place = parse("Luka in Spain", &lex, today());
+        let in_place = parse("Alex in Spain", &lex, today());
         assert_eq!(ids(&in_place), vec![25]);
         assert_eq!(in_place.places.len(), 1);
 
-        // Common semantic words are NOT stolen as person prefixes ("car" != Carla)
+        // Common semantic words are NOT stolen as person prefixes ("car" != Clara)
         let car = parse("car on the street", &lex, today());
         assert!(car.people.is_empty());
         assert_eq!(car.text.as_deref(), Some("car street"));
 
         // Middle-name skipping does NOT swallow an unrelated person in the middle
-        let carla_luka = parse("Carla Luka Straub", &lex, today());
-        assert_eq!(ids(&carla_luka), vec![148, 25]);
+        let clara_alex = parse("Clara Alex Weber", &lex, today());
+        assert_eq!(ids(&clara_alex), vec![148, 25]);
 
         // German umlauts/ß are preserved in parsed.text for OCR & semantic embeddings
-        let ocr = parse("Luka Bäckerei Straße", &lex, today());
+        let ocr = parse("Alex Bäckerei Straße", &lex, today());
         assert_eq!(ids(&ocr), vec![25]);
         assert_eq!(ocr.text.as_deref(), Some("bäckerei straße"));
 

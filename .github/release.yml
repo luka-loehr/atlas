@@ -1,0 +1,25 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: Server & ML
+      labels:
+        - server
+        - ml
+    - title: Apple Apps
+      labels:
+        - ios
+        - macos
+        - apple
+    - title: CLI & Storage
+      labels:
+        - cli
+        - s3
+    - title: Security & Operations
+      labels:
+        - security
+        - ops
+    - title: Other Changes
+      labels:
+        - "*"
