@@ -179,10 +179,10 @@ pub fn frames_at(path: &Path, seconds: &[f64], hdr: bool) -> Result<Vec<RgbImage
 }
 
 /// At most this many ffmpeg frame readers run at once in the whole process,
-/// however many clips are being read: one seek into a 4K HDR clip takes up
-/// to 2.5 GB, and six clips with eight seeks each filled the server's 32 GB
-/// (2026-11-08).
-const MAX_READERS: usize = 6;
+/// however many clips are being read: one seek into a 4K HDR clip can take
+/// >1 GB, so keeping this at 2 prevents cgroup MemoryHigh reclaim stalls and
+/// swap bursts on shared homelab hosts.
+const MAX_READERS: usize = 2;
 
 static READERS: (std::sync::Mutex<usize>, std::sync::Condvar) =
     (std::sync::Mutex::new(0), std::sync::Condvar::new());
@@ -277,7 +277,17 @@ impl Drop for Remuxed {
 fn frame_at(path: &Path, seek: f64, hdr: bool) -> Result<Option<RgbImage>> {
     let mut ffmpeg = Command::new("ffmpeg");
     ffmpeg
-        .args(["-v", "error", "-ss", &format!("{seek:.4}"), "-i"])
+        .args([
+            "-v",
+            "error",
+            "-threads",
+            "2",
+            "-filter_threads",
+            "2",
+            "-ss",
+            &format!("{seek:.4}"),
+            "-i",
+        ])
         .arg(path);
     // the stream `probe` read, also when a clip has two
     ffmpeg.args(["-map", "0:v:0", "-frames:v", "1"]);
