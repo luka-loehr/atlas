@@ -235,8 +235,8 @@ fn finalize_life_event(cluster: &[&EventAssetInput]) -> BuiltLifeEvent {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(name) => format!("{name} — {month_year}"),
-        None => format!("Memories — {month_year}"),
+        Some(name) => format!("{name} · {month_year}"),
+        None => format!("Memories · {month_year}"),
     };
 
     // Cover asset: favorite with people > any favorite > middle with people > middle.
@@ -879,8 +879,11 @@ pub async fn rebuild_graph(pool: &Pool) -> Result<RebuildReport> {
         })
         .collect();
 
-    // 5. Atomically replace graph-owned rows and edges inside a transaction.
+    // 5. Atomically replace graph-owned rows and edges inside a transaction,
+    //    serialized across concurrent rebuild requests via a transaction advisory lock.
     let tx = c.transaction().await?;
+    tx.batch_execute("SELECT pg_advisory_xact_lock(748220)")
+        .await?;
     let managed_rels: &[&str] = &[
         REL_CO_APPEARS,
         REL_MENTIONS,
@@ -1224,13 +1227,13 @@ mod tests {
         let events = cluster_life_events(&assets);
         assert_eq!(events.len(), 2);
 
-        assert_eq!(events[0].title, "Harbor Town — July 2025");
+        assert_eq!(events[0].title, "Harbor Town · July 2025");
         assert_eq!(events[0].asset_count, 3);
         assert_eq!(events[0].cover_asset_id.as_deref(), Some("a2"));
         assert_eq!(events[0].people_ids, vec![1, 2]);
         assert_eq!(events[0].place_id.as_deref(), Some("10"));
 
-        assert_eq!(events[1].title, "North Ridge — July 2025");
+        assert_eq!(events[1].title, "North Ridge · July 2025");
         assert_eq!(events[1].asset_count, 3);
         assert_eq!(events[1].people_ids, vec![3]);
 
@@ -1264,7 +1267,7 @@ mod tests {
         ];
         let events = vec![BuiltLifeEvent {
             id: "evt_1".into(),
-            title: "Central Park — January 2025".into(),
+            title: "Central Park · January 2025".into(),
             start_at: ts(2025, 1, 1, 10, 0, 0),
             end_at: ts(2025, 1, 1, 12, 0, 0),
             place_id: None,

@@ -209,7 +209,7 @@ async fn resolve_signing_credentials(app: &App, p: &Principal) -> ApiResult<(Str
     let sk = generate_secret_key()?;
     let sealed = seal_secret(&app.cfg.token, ak.as_bytes(), sk.as_bytes())?;
     let sha = sha256_bytes(sk.as_bytes()).to_vec();
-    let scopes: Vec<String> = vec!["read".into(), "write".into()];
+    let scopes: Vec<String> = vec!["read".into(), "write".into(), "delete".into()];
     let all_buckets: Vec<String> = vec!["*".into()];
     c.execute(
         "INSERT INTO api_keys (id, access_key_id, name, account_id, sealed_secret, secret_sha256, scopes, buckets)

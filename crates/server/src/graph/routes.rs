@@ -264,7 +264,7 @@ pub async fn person_graph(
                     le.summary
              FROM life_events le
              LEFT JOIN places p ON p.id::text = le.place_id
-             WHERE $1 = ANY(le.people_ids)
+             WHERE le.people_ids @> ARRAY[$1]::bigint[]
              ORDER BY le.start_at DESC, le.id ASC
              LIMIT $2",
             event_params,

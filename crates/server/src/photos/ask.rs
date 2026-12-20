@@ -7,7 +7,7 @@
 //!   - `edges` (`mentions`, `taken_at`, `in_event`, `near_duplicate`)
 //!   - `asset_text` (OCR snippets) and `asset_transcripts` (speech snippets +
 //!     exact `timestamp_s` from `segments` JSONB)
-//!   - optional `asset_captions` (detected dynamically via `to_regclass`)
+//!   - `asset_captions` (VLM scene & document captions and tags)
 
 use std::collections::{HashMap, HashSet};
 
@@ -1209,6 +1209,9 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
         None => (None, None, vec![]),
     };
 
+    let seed_from_date =
+        person_ids.is_empty() && place_id_strs.is_empty() && album_ids.is_empty() && !has_text;
+
     // Signal 1: faces + persons
     let faces_fut = async {
         if person_ids.is_empty() {
@@ -1221,13 +1224,27 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
               WHERE f.person_id = ANY($1)
                 AND {VISIBLE}
                 AND ($2::text IS NULL OR assets.type = $2)
+                AND ($3::timestamptz IS NULL OR assets.taken_at >= $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at < $4)
+                AND (cardinality($5::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($5))
               GROUP BY f.asset_id, assets.taken_at
               ORDER BY cardinality(array_agg(DISTINCT f.person_id)) DESC,
                        assets.taken_at DESC NULLS LAST
-              LIMIT $3"
+              LIMIT $6"
         );
-        c.query(&sql, &[&person_ids, &parsed.media_type, &MAX_SIGNAL_ROWS])
-            .await
+        c.query(
+            &sql,
+            &[
+                &person_ids,
+                &parsed.media_type,
+                &range_from,
+                &range_to,
+                &months_filter,
+                &MAX_SIGNAL_ROWS,
+            ],
+        )
+        .await
     };
 
     // Signal 2: places (taken_at edges)
@@ -1245,12 +1262,23 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                 AND e.dst_id = ANY($1)
                 AND {VISIBLE}
                 AND ($2::text IS NULL OR assets.type = $2)
+                AND ($3::timestamptz IS NULL OR assets.taken_at >= $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at < $4)
+                AND (cardinality($5::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($5))
               ORDER BY assets.taken_at DESC NULLS LAST
-              LIMIT $3"
+              LIMIT $6"
         );
         c.query(
             &sql,
-            &[&place_id_strs, &parsed.media_type, &MAX_SIGNAL_ROWS],
+            &[
+                &place_id_strs,
+                &parsed.media_type,
+                &range_from,
+                &range_to,
+                &months_filter,
+                &MAX_SIGNAL_ROWS,
+            ],
         )
         .await
     };
@@ -1267,16 +1295,30 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
               WHERE aa.album_id = ANY($1)
                 AND {VISIBLE}
                 AND ($2::text IS NULL OR assets.type = $2)
+                AND ($3::timestamptz IS NULL OR assets.taken_at >= $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at < $4)
+                AND (cardinality($5::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($5))
               ORDER BY assets.taken_at DESC NULLS LAST
-              LIMIT $3"
+              LIMIT $6"
         );
-        c.query(&sql, &[&album_ids, &parsed.media_type, &MAX_SIGNAL_ROWS])
-            .await
+        c.query(
+            &sql,
+            &[
+                &album_ids,
+                &parsed.media_type,
+                &range_from,
+                &range_to,
+                &months_filter,
+                &MAX_SIGNAL_ROWS,
+            ],
+        )
+        .await
     };
 
-    // Signal 4: date / media-type direct assets (when date or media_type is specified)
+    // Signal 4: date / media-type direct assets (only when no stronger filter seeds candidates)
     let date_fut = async {
-        if parsed.when.is_none() && parsed.media_type.is_none() {
+        if !seed_from_date || (parsed.when.is_none() && parsed.media_type.is_none()) {
             return Ok::<Vec<tokio_postgres::Row>, tokio_postgres::Error>(vec![]);
         }
         let sql = format!(
@@ -1360,8 +1402,12 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                 AND e.dst_id = ANY($2)
                 AND {VISIBLE}
                 AND ($3::text IS NULL OR assets.type = $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at >= $4)
+                AND ($5::timestamptz IS NULL OR assets.taken_at < $5)
+                AND (cardinality($6::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($6))
               ORDER BY COALESCE(e.confidence, 1.0) DESC, assets.taken_at DESC NULLS LAST
-              LIMIT $4"
+              LIMIT $7"
         );
         c.query(
             &sql,
@@ -1369,6 +1415,9 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                 &REL_MENTIONS,
                 &person_id_strs,
                 &parsed.media_type,
+                &range_from,
+                &range_to,
+                &months_filter,
                 &MAX_SIGNAL_ROWS,
             ],
         )
@@ -1387,11 +1436,25 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
               WHERE at.text ILIKE $1 ESCAPE '\\'
                 AND {VISIBLE}
                 AND ($2::text IS NULL OR assets.type = $2)
+                AND ($3::timestamptz IS NULL OR assets.taken_at >= $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at < $4)
+                AND (cardinality($5::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($5))
               ORDER BY assets.taken_at DESC NULLS LAST
-              LIMIT $3"
+              LIMIT $6"
         );
-        c.query(&sql, &[&text_like, &parsed.media_type, &MAX_SIGNAL_ROWS])
-            .await
+        c.query(
+            &sql,
+            &[
+                &text_like,
+                &parsed.media_type,
+                &range_from,
+                &range_to,
+                &months_filter,
+                &MAX_SIGNAL_ROWS,
+            ],
+        )
+        .await
     };
 
     // Signal 8: asset_transcripts (video speech + segments JSONB)
@@ -1411,8 +1474,12 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                      OR t.text % $1)
                 AND {VISIBLE}
                 AND ($3::text IS NULL OR assets.type = $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at >= $4)
+                AND ($5::timestamptz IS NULL OR assets.taken_at < $5)
+                AND (cardinality($6::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($6))
               ORDER BY rank DESC, assets.taken_at DESC NULLS LAST
-              LIMIT $4"
+              LIMIT $7"
         );
         c.query(
             &sql,
@@ -1420,6 +1487,9 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                 &text_query,
                 &text_like,
                 &parsed.media_type,
+                &range_from,
+                &range_to,
+                &months_filter,
                 &MAX_SIGNAL_ROWS,
             ],
         )
@@ -1439,8 +1509,12 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                      OR ac.caption ILIKE $2 ESCAPE '\\')
                 AND {VISIBLE}
                 AND ($3::text IS NULL OR assets.type = $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at >= $4)
+                AND ($5::timestamptz IS NULL OR assets.taken_at < $5)
+                AND (cardinality($6::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($6))
               ORDER BY assets.taken_at DESC NULLS LAST
-              LIMIT $4"
+              LIMIT $7"
         );
         c.query(
             &sql,
@@ -1448,6 +1522,9 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                 &text_query,
                 &text_like,
                 &parsed.media_type,
+                &range_from,
+                &range_to,
+                &months_filter,
                 &MAX_SIGNAL_ROWS,
             ],
         )
@@ -1522,27 +1599,19 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
             .add_signal(0.80, label, None);
     }
 
-    // 4. Apply date/media direct hits
+    // 4. Apply date/media direct hits when seeding from date/media alone
     let date_reason = parsed
         .when
         .as_ref()
         .map(|w| format!("date:{}", w.label()))
         .or_else(|| parsed.media_type.as_ref().map(|m| format!("media:{m}")));
-    let date_id_set: HashSet<String> = date_rows.iter().map(|r| r.get::<_, String>(0)).collect();
     if let Some(reason) = &date_reason {
-        for id in &date_id_set {
-            // If other stronger filters exist, date reinforces existing candidates;
-            // if date/media is the primary filter, it seeds candidates directly.
-            let seed = person_ids.is_empty()
-                && place_id_strs.is_empty()
-                && album_ids.is_empty()
-                && !has_text;
-            if seed || evidence.contains_key(id) {
-                evidence
-                    .entry(id.clone())
-                    .or_default()
-                    .add_signal(0.65, reason.clone(), None);
-            }
+        for row in &date_rows {
+            let id: String = row.get(0);
+            evidence
+                .entry(id)
+                .or_default()
+                .add_signal(0.65, reason.clone(), None);
         }
     }
 
@@ -1564,8 +1633,12 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                 AND e.dst_id = ANY($2)
                 AND {VISIBLE}
                 AND ($3::text IS NULL OR assets.type = $3)
+                AND ($4::timestamptz IS NULL OR assets.taken_at >= $4)
+                AND ($5::timestamptz IS NULL OR assets.taken_at < $5)
+                AND (cardinality($6::int4[]) = 0
+                     OR EXTRACT(MONTH FROM assets.taken_at)::int4 = ANY($6))
               ORDER BY assets.taken_at DESC NULLS LAST
-              LIMIT $4"
+              LIMIT $7"
         );
         let in_event_rows = c
             .query(
@@ -1574,6 +1647,9 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                     &REL_IN_EVENT,
                     &matched_event_ids,
                     &parsed.media_type,
+                    &range_from,
+                    &range_to,
+                    &months_filter,
                     &MAX_SIGNAL_ROWS,
                 ],
             )
@@ -1646,9 +1722,12 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
             .add_signal(0.82, "caption", snippet);
     }
 
-    // Enforce date filter strictly when a date was explicitly requested
-    if parsed.when.is_some() {
-        evidence.retain(|id, _| date_id_set.contains(id));
+    // Tag date reason on matched candidates when a date filter was active alongside other filters
+    if !seed_from_date && let Some(when) = &parsed.when {
+        let label = format!("date:{}", when.label());
+        for ev in evidence.values_mut() {
+            ev.add_signal(0.35, label.clone(), None);
+        }
     }
 
     let total_matches = evidence.len();
@@ -1775,33 +1854,46 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
                 return Ok::<Vec<tokio_postgres::Row>, tokio_postgres::Error>(vec![]);
             }
             c.query(
-                "SELECT other.id,
+                "WITH pc AS (
+                     SELECT person_b AS other_id,
+                            shared_assets, shared_events, first_seen, last_seen, top_places, score
+                       FROM person_connections
+                      WHERE person_a = ANY($1)
+                     UNION ALL
+                     SELECT person_a AS other_id,
+                            shared_assets, shared_events, first_seen, last_seen, top_places, score
+                       FROM person_connections
+                      WHERE person_b = ANY($1)
+                 ),
+                 ranked AS (
+                     SELECT other_id,
+                            top_places,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY other_id
+                                ORDER BY score DESC, shared_assets DESC
+                            ) AS rn
+                       FROM pc
+                 )
+                 SELECT other.id,
                         other.display_name,
                         other.kind,
                         MAX(pc.shared_assets)::int4 AS shared_assets,
                         MAX(pc.shared_events)::int4 AS shared_events,
                         MIN(pc.first_seen) AS first_seen,
                         MAX(pc.last_seen) AS last_seen,
-                        (array_agg(pc.top_places ORDER BY pc.score DESC))[1] AS top_places,
+                        COALESCE(r.top_places, '{}'::text[]) AS top_places,
                         MAX(pc.score)::real AS score
-                   FROM (
-                       SELECT person_b AS other_id,
-                              shared_assets, shared_events, first_seen, last_seen, top_places, score
-                         FROM person_connections
-                        WHERE person_a = ANY($1)
-                       UNION ALL
-                       SELECT person_a AS other_id,
-                              shared_assets, shared_events, first_seen, last_seen, top_places, score
-                         FROM person_connections
-                        WHERE person_b = ANY($1)
-                   ) pc
+                   FROM pc
                    JOIN persons other
                      ON other.id = pc.other_id
                     AND other.merged_into IS NULL
                     AND NOT other.hidden
                     AND other.display_name IS NOT NULL
+                   LEFT JOIN ranked r
+                     ON r.other_id = pc.other_id
+                    AND r.rn = 1
                   WHERE NOT (other.id = ANY($1))
-                  GROUP BY other.id, other.display_name, other.kind
+                  GROUP BY other.id, other.display_name, other.kind, r.top_places
                   ORDER BY score DESC, shared_assets DESC, other.id ASC
                   LIMIT $2",
                 &[&connection_seed_ids, &MAX_RELATED_PEOPLE],
