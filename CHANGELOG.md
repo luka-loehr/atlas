@@ -2,6 +2,12 @@
 
 All notable changes to Atlas are documented in this file.
 
+## [0.6.3] - 2026-12-20
+
+### Fixed
+- Prevented the hourly ingest check-up (`crates/server/src/jobs/heal.rs`) from re-queueing duplicate `thumb`, `embed`, `faces`, and `geocode` jobs for assets that already have completed thumbnails, current-model embeddings, detected faces, or place edges when historical `ingest_jobs` rows are absent.
+- Added regression test coverage for pre-indexed assets in `jobs::heal::tests::missing_jobs_are_queued_and_orphans_dropped`.
+
 ## [0.6.2] - 2026-12-19
 
 ### Added

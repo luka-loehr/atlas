@@ -1,6 +1,6 @@
 # Overview
 
-> **Status: v0.6.2, beta.** This is one person's homelab, published as-is.
+> **Status: v0.6.3, beta.** This is one person's homelab, published as-is.
 > Everything in the repo runs daily on the author's hardware, but interfaces
 > may change without notice.
 
