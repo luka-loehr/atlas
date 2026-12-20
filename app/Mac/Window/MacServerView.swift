@@ -107,7 +107,7 @@ struct MacServerView: View {
 
     private var statusText: String {
         if session.isDemoMode { return "Demo Mode (Offline)" }
-        switch session.reachability {
+        return switch session.reachability {
         case .online: "Online"
         case .offline: "Offline"
         case .unauthorized: "Token rejected"
