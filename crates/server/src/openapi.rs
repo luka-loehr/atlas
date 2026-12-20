@@ -62,6 +62,7 @@ pub const REGISTERED_OPERATIONS: &[(&str, &[&str])] = &[
     ("/v1/assets/delete", &["post"]),
     ("/v1/assets/{id}", &["get"]),
     ("/v1/assets/{id}/transcript", &["get", "put"]),
+    ("/v1/assets/{id}/caption", &["get", "put"]),
     ("/v1/assets/{id}/rotate", &["post"]),
     ("/v1/assets/{id}/thumb/{size}", &["get"]),
     ("/v1/assets/{id}/tile", &["get"]),
@@ -287,6 +288,10 @@ pub fn spec() -> Value {
                 "get": op("Photos", "getAssetTranscript", "Get stored video speech transcript and timestamped segments for an asset", "AssetTranscript JSON"),
                 "put": op("Photos", "putAssetTranscript", "Upsert video speech transcript, language, timestamped segments, model, and duration for an asset", "Upserted AssetTranscript JSON")
             },
+            "/v1/assets/{id}/caption": {
+                "get": op("Photos", "getAssetCaption", "Get stored VLM scene/document caption, scene type, tags, and entities for an asset", "AssetCaption JSON"),
+                "put": op("Photos", "putAssetCaption", "Upsert VLM scene/document caption, scene type, tags, entities, and model for an asset", "Upserted AssetCaption JSON")
+            },
             "/v1/assets/{id}/rotate": { "post": op("Photos", "rotateAsset", "Rotate a photo by 90, 180, or 270 degrees clockwise and regenerate thumbnails", "Rotated dimensions") },
             "/v1/assets/{id}/thumb/{size}": { "get": op("Photos", "getAssetThumb", "Immutable WebP thumbnail (`512` or `2048`)", "WebP image") },
             "/v1/assets/{id}/tile": { "get": op("Photos", "getAssetTile", "Square JPEG grid tile", "JPEG image") },
@@ -498,6 +503,7 @@ pub fn spec() -> Value {
                         "people": { "type": "array", "items": { "type": "object" } },
                         "ocr_text": { "type": ["string", "null"] },
                         "transcript_snippet": { "type": ["string", "null"] },
+                        "caption_snippet": { "type": ["string", "null"] },
                         "score": { "type": ["number", "null"] },
                         "urls": { "type": "object" }
                     }
@@ -521,6 +527,20 @@ pub fn spec() -> Value {
                         "segments": { "type": "array", "items": { "$ref": "#/components/schemas/TranscriptSegment" } },
                         "model": { "type": "string" },
                         "duration_s": { "type": ["number", "null"] },
+                        "created_at": { "type": "string", "format": "date-time" },
+                        "updated_at": { "type": "string", "format": "date-time" }
+                    }
+                },
+                "AssetCaption": {
+                    "type": "object",
+                    "required": ["asset_id", "caption", "scene_type", "tags", "entities", "model", "created_at", "updated_at"],
+                    "properties": {
+                        "asset_id": { "type": "string" },
+                        "caption": { "type": "string" },
+                        "scene_type": { "type": "string" },
+                        "tags": { "type": "array", "items": { "type": "string" } },
+                        "entities": { "type": "object", "additionalProperties": true },
+                        "model": { "type": "string" },
                         "created_at": { "type": "string", "format": "date-time" },
                         "updated_at": { "type": "string", "format": "date-time" }
                     }

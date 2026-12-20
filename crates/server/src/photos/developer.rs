@@ -143,6 +143,7 @@ pub async fn hydrate_media_items(
                 people,
                 ocr_text: r.get(12),
                 transcript_snippet: None,
+                caption_snippet: None,
                 score: None,
                 urls,
             },
@@ -244,15 +245,23 @@ pub async fn media_search(
         .map(|(i, id)| (id, scores.get(i).copied().flatten()))
         .collect();
 
-    let snippets = raw["transcript_snippets"].as_object();
+    let transcript_snippets = raw["transcript_snippets"].as_object();
+    let caption_snippets = raw["caption_snippets"].as_object();
 
     // Optional post-filters (`person_id`, `media_type`) before hydration
     ordered.truncate(limit * 2);
     let mut items = hydrate_media_items(&app, &ordered).await?;
-    if let Some(map) = snippets {
+    if let Some(map) = transcript_snippets {
         for item in &mut items {
             if let Some(s) = map.get(&item.id).and_then(|v| v.as_str()) {
                 item.transcript_snippet = Some(s.to_string());
+            }
+        }
+    }
+    if let Some(map) = caption_snippets {
+        for item in &mut items {
+            if let Some(s) = map.get(&item.id).and_then(|v| v.as_str()) {
+                item.caption_snippet = Some(s.to_string());
             }
         }
     }

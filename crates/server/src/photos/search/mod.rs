@@ -156,17 +156,9 @@ pub async fn search(
     )?;
 
     let mut scores: Vec<f32> = Vec::new();
-    let mut transcript_snippets: HashMap<String, String> = HashMap::new();
+    let mut snippets = SearchSnippets::default();
     let (mut assets, semantic) = if parsed.has_filters() {
-        filtered::filtered(
-            &app,
-            c,
-            &parsed,
-            embedding,
-            &mut scores,
-            &mut transcript_snippets,
-        )
-        .await?
+        filtered::filtered(&app, c, &parsed, embedding, &mut scores, &mut snippets).await?
     } else {
         open::open_search(
             &app,
@@ -175,7 +167,7 @@ pub async fn search(
             &parsed,
             embedding,
             &mut scores,
-            &mut transcript_snippets,
+            &mut snippets,
         )
         .await?
     };
@@ -198,8 +190,11 @@ pub async fn search(
         "understood": understood(&parsed),
         "scores": if query.debug { json!(scores) } else { Value::Null },
     });
-    if !transcript_snippets.is_empty() {
-        payload["transcript_snippets"] = json!(transcript_snippets);
+    if !snippets.transcript.is_empty() {
+        payload["transcript_snippets"] = json!(snippets.transcript);
+    }
+    if !snippets.caption.is_empty() {
+        payload["caption_snippets"] = json!(snippets.caption);
     }
 
     Ok(Json(payload))
@@ -230,3 +225,9 @@ fn understood(parsed: &parse::Parsed) -> Vec<Value> {
 }
 
 type Embedding = Option<tokio::task::JoinHandle<anyhow::Result<Arc<Questions>>>>;
+
+#[derive(Default)]
+pub(super) struct SearchSnippets {
+    pub transcript: HashMap<String, String>,
+    pub caption: HashMap<String, String>,
+}

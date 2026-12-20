@@ -71,6 +71,10 @@ pub fn routes() -> Router<AppState> {
             "/assets/{id}/transcript",
             get(assets::get_transcript).put(assets::put_transcript),
         )
+        .route(
+            "/assets/{id}/caption",
+            get(assets::get_caption).put(assets::put_caption),
+        )
         .route("/assets/{id}/rotate", post(assets::rotate))
         .route("/assets/{id}/thumb/{size}", get(assets::thumb))
         .route("/assets/{id}/tile", get(assets::tile))

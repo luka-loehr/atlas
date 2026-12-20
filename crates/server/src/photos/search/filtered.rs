@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::dates::When;
 use super::parse::Parsed;
-use super::text::{text_pattern, transcript_snippet};
-use super::{Embedding, RELATIVE_Z};
+use super::text::{caption_snippet, query_tag_tokens, text_pattern, transcript_snippet};
+use super::{Embedding, RELATIVE_Z, SearchSnippets};
 use crate::photos::{COLS, Columns, Item, VISIBLE};
 use crate::{ApiResult, AppState};
 
@@ -24,7 +24,7 @@ pub(super) async fn filtered(
     parsed: &Parsed,
     embedding: Embedding,
     debug_scores: &mut Vec<f32>,
-    transcript_snippets: &mut HashMap<String, String>,
+    snippets: &mut SearchSnippets,
 ) -> ApiResult<(Columns, &'static str)> {
     use tokio_postgres::types::ToSql;
     let mut conditions: Vec<String> = vec![VISIBLE.to_string()];
@@ -108,12 +108,14 @@ pub(super) async fn filtered(
 
     let mut semantic = "skipped";
     if let (Some(text), Some(embedding)) = (&parsed.text, embedding) {
-        // what the text says it shows: OCR text and speech transcripts first, then the look
+        // what the text says it shows: OCR text, speech transcripts, and VLM captions first, then the look
         let ids: Vec<String> = items.iter().map(|(i, _)| i.id.clone()).collect();
         let pattern = text_pattern(text);
+        let tag_tokens = query_tag_tokens(text);
         let ocr_params: &[&(dyn ToSql + Sync)] = &[&ids, &pattern];
         let tr_params: &[&(dyn ToSql + Sync)] = &[&ids, &pattern, text];
-        let (ocr_rows, transcript_rows) = tokio::try_join!(
+        let cap_params: &[&(dyn ToSql + Sync)] = &[&ids, &pattern, text, &tag_tokens];
+        let (ocr_rows, transcript_rows, caption_rows) = tokio::try_join!(
             c.query(
                 "SELECT asset_id FROM asset_text WHERE asset_id = ANY($1) AND lower(text) ~ $2",
                 ocr_params,
@@ -128,6 +130,18 @@ pub(super) async fn filtered(
                    )",
                 tr_params,
             ),
+            c.query(
+                "SELECT asset_id, caption, tags FROM asset_captions
+                 WHERE asset_id = ANY($1)
+                   AND (
+                       to_tsvector('simple', asset_captions_fts_text(caption, tags)) @@ websearch_to_tsquery('simple', $3)
+                       OR caption ~* $2
+                       OR (char_length($3) >= 5 AND $3 <% caption)
+                       OR (cardinality($4::text[]) > 0 AND tags @> $4)
+                       OR (char_length($3) > 0 AND tags @> ARRAY[lower($3)]::text[])
+                   )",
+                cap_params,
+            ),
         )?;
         let mut reads: HashSet<String> = ocr_rows.iter().map(|r| r.get(0)).collect();
         let mut matched_transcripts: HashMap<String, String> =
@@ -138,6 +152,17 @@ pub(super) async fn filtered(
             reads.insert(aid.clone());
             if let Some(snippet) = transcript_snippet(&tr_text, text) {
                 matched_transcripts.insert(aid, snippet);
+            }
+        }
+        let mut matched_captions: HashMap<String, String> =
+            HashMap::with_capacity(caption_rows.len());
+        for row in &caption_rows {
+            let aid: String = row.get(0);
+            let cap_text: String = row.get(1);
+            let cap_tags: Vec<String> = row.get(2);
+            reads.insert(aid.clone());
+            if let Some(snippet) = caption_snippet(&cap_text, &cap_tags, text) {
+                matched_captions.insert(aid, snippet);
             }
         }
         // Release the DB connection before awaiting the ML HTTP call and vector scan.
@@ -176,7 +201,10 @@ pub(super) async fn filtered(
         });
         for (item, _) in &items {
             if let Some(snippet) = matched_transcripts.remove(&item.id) {
-                transcript_snippets.insert(item.id.clone(), snippet);
+                snippets.transcript.insert(item.id.clone(), snippet);
+            }
+            if let Some(snippet) = matched_captions.remove(&item.id) {
+                snippets.caption.insert(item.id.clone(), snippet);
             }
         }
         *debug_scores = items

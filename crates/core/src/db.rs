@@ -48,6 +48,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
         21,
         include_str!("../../../db/migrations/0021_life_graph.sql"),
     ),
+    (
+        22,
+        include_str!("../../../db/migrations/0022_asset_captions.sql"),
+    ),
 ];
 
 /// Connection settings, in order of precedence:
