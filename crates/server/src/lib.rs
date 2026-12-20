@@ -6,6 +6,7 @@ pub mod auth;
 pub mod config;
 pub mod drive;
 pub mod error;
+pub mod graph;
 pub mod iam;
 pub mod imaging;
 pub mod import;
@@ -57,6 +58,7 @@ pub fn json_only(_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions)
 
 pub fn build_router(app: AppState) -> Router {
     let v1 = photos::routes()
+        .merge(graph::routes())
         .merge(drive::routes())
         .merge(storage::routes())
         .merge(system::routes())
