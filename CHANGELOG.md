@@ -2,6 +2,20 @@
 
 All notable changes to Atlas are documented in this file.
 
+## [0.6.2] - 2026-12-19
+
+### Added
+- Partial-name, surname, middle-name-skipping, umlaut/digraph folding (`ö`/`oe`/`o`, `ä`/`ae`/`a`, `ü`/`ue`/`u`, `ß`/`ss`), and multi-person query parsing in Photos search (`crates/server/src/photos/search/parse.rs`), with generation-counted instant lexicon invalidation on person and album edits.
+- Streaming S3 object upload and multipart assembly (`crates/server/src/storage/objects.rs`, `multipart.rs`) replacing full-body memory buffering.
+- Unified GitHub release notes template (`.github/RELEASE_NOTES_TEMPLATE.md` and `.github/release.yml`).
+
+### Changed & Fixed
+- Hardened Photos search query parsing so short common words do not hijack semantic queries as partial person matches, preserved original umlauts/`ß` in OCR and semantic search text, fixed 3-word middle-name skipping, added `Jänner` + umlaut country folding, and prioritized parsed people/places/albums in suggestion rails.
+- Fixed person merge (`crates/server/src/photos/people.rs`) to preserve `is_me` and `display_name` and clear target vetoes; added HNSW partial-index usage and SQL veto filtering in `atlas-ml` face assignment, and guarded face grouping attach against concurrent merges.
+- Bounded `atlas-ml` video/HDR decoding concurrency (`MAX_READERS = 2`, `-threads 2 -filter_threads 2` in `crates/ml/src/pixels.rs`) to prevent host swap/PSI spikes during heavy backfills.
+- Hardened `scripts/agentbrain-backup/pull.sh` against HTTP 429 budget caps and redundant unpaginated 413 probes.
+- Fixed `crates/cli/tests/cli_api_s3.rs` to assert `CARGO_PKG_VERSION` instead of a hardcoded version string, and synced `openapi/openapi.json` to `0.6.2`.
+
 ## [0.6.1] - 2026-12-11
 
 ### Added
