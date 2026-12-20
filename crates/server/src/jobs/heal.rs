@@ -52,6 +52,55 @@ async fn repair(c: &tokio_postgres::Client) -> Result<Report> {
         )
         .await?;
 
+    // Record already-completed work as 'done' before queueing missing jobs so
+    // assets indexed before ingest_jobs existed (or after queue pruning) are
+    // never redundantly re-processed on GPU.
+    c.execute(
+        "INSERT INTO ingest_jobs (kind, owner_type, owner_id, status, priority)
+         SELECT $1, 'asset', a.id, 'done', $2 FROM assets a
+          WHERE a.thumbhash IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM ingest_jobs j
+                             WHERE j.kind = $1 AND j.owner_type = 'asset' AND j.owner_id = a.id)
+         ON CONFLICT (kind, owner_type, owner_id) DO NOTHING",
+        &[&queue::THUMB, &REPAIR_PRIORITY],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO ingest_jobs (kind, owner_type, owner_id, status, priority)
+         SELECT $1, 'asset', a.id, 'done', $3 FROM assets a
+          WHERE a.thumbhash IS NOT NULL
+            AND EXISTS (SELECT 1 FROM embeddings e
+                         WHERE e.owner_type = 'asset' AND e.owner_id = a.id AND e.model = $2)
+            AND NOT EXISTS (SELECT 1 FROM ingest_jobs j
+                             WHERE j.kind = $1 AND j.owner_type = 'asset' AND j.owner_id = a.id)
+         ON CONFLICT (kind, owner_type, owner_id) DO NOTHING",
+        &[&queue::EMBED, &atlas_core::EMBED_MODEL, &REPAIR_PRIORITY],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO ingest_jobs (kind, owner_type, owner_id, status, priority)
+         SELECT $1, 'asset', a.id, 'done', $2 FROM assets a
+          WHERE a.thumbhash IS NOT NULL
+            AND EXISTS (SELECT 1 FROM faces f WHERE f.asset_id = a.id)
+            AND NOT EXISTS (SELECT 1 FROM ingest_jobs j
+                             WHERE j.kind = $1 AND j.owner_type = 'asset' AND j.owner_id = a.id)
+         ON CONFLICT (kind, owner_type, owner_id) DO NOTHING",
+        &[&queue::FACES, &REPAIR_PRIORITY],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO ingest_jobs (kind, owner_type, owner_id, status, priority)
+         SELECT $1, 'asset', a.id, 'done', $2 FROM assets a
+          WHERE a.lat IS NOT NULL AND a.lon IS NOT NULL
+            AND EXISTS (SELECT 1 FROM edges e
+                         WHERE e.src_type = 'asset' AND e.src_id = a.id AND e.rel = 'taken_at')
+            AND NOT EXISTS (SELECT 1 FROM ingest_jobs j
+                             WHERE j.kind = $1 AND j.owner_type = 'asset' AND j.owner_id = a.id)
+         ON CONFLICT (kind, owner_type, owner_id) DO NOTHING",
+        &[&queue::GEOCODE, &REPAIR_PRIORITY],
+    )
+    .await?;
+
     // every asset has its thumbnail and metadata jobs; one with a thumbnail
     // also its model jobs, one with a location its geocoding
     let missing = [
@@ -131,10 +180,15 @@ mod tests {
                   VALUES ('new', 'photo', '/n.jpg', NULL, NULL, NULL),
                          ('thumbed', 'photo', '/t.jpg', '\\x01', 48.1, 11.5),
                          ('current', 'photo', '/c.jpg', '\\x01', NULL, NULL),
-                         ('older', 'photo', '/o.jpg', '\\x01', NULL, NULL);
+                         ('older', 'photo', '/o.jpg', '\\x01', NULL, NULL),
+                         ('preindexed', 'photo', '/p.jpg', '\\x01', 48.1, 11.5);
              INSERT INTO ingest_jobs (kind, owner_type, owner_id, status)
                   VALUES ('thumb', 'asset', 'thumbed', 'done'), ('meta', 'asset', 'thumbed', 'done'),
-                         ('thumb', 'asset', 'gone', 'failed');",
+                         ('meta', 'asset', 'preindexed', 'done'),
+                         ('thumb', 'asset', 'gone', 'failed');
+             INSERT INTO faces (asset_id, model) VALUES ('preindexed', 'adaface-ir101');
+             INSERT INTO edges (src_type, src_id, dst_type, dst_id, rel)
+                  VALUES ('asset', 'preindexed', 'place', 'p1', 'taken_at');",
         )
         .await
         .unwrap();
@@ -151,7 +205,10 @@ mod tests {
         }
         let zero = pgvector::Vector::from(vec![0.0f32; atlas_core::EMBED_DIM]);
         c.execute(
-            "INSERT INTO embeddings (owner_type, owner_id, model, vec) VALUES ('asset', 'current', $1, $3), ('asset', 'older', $2, $3)",
+            "INSERT INTO embeddings (owner_type, owner_id, model, vec)
+                  VALUES ('asset', 'current', $1, $3),
+                         ('asset', 'older', $2, $3),
+                         ('asset', 'preindexed', $1, $3)",
             &[&atlas_core::EMBED_MODEL, &"qwen3vl", &zero],
         )
         .await
