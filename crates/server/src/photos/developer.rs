@@ -39,10 +39,12 @@ fn urls_for(id: &str, key: &str) -> MediaUrls {
 }
 
 /// Hydrates an ordered list of `(asset_id, optional_score)` into rich [`MediaSearchItem`]s
-/// in two batched Postgres queries (zero N+1 queries!).
+/// in two concurrent batched Postgres queries (zero N+1 queries!).
+/// When `visible_only` is true, archived, trashed, and locked assets are excluded.
 pub async fn hydrate_media_items(
     app: &App,
     ordered_ids: &[(String, Option<f32>)],
+    visible_only: bool,
 ) -> ApiResult<Vec<MediaSearchItem>> {
     if ordered_ids.is_empty() {
         return Ok(vec![]);
@@ -50,34 +52,37 @@ pub async fn hydrate_media_items(
     let ids: Vec<String> = ordered_ids.iter().map(|(id, _)| id.clone()).collect();
     let c = app.pool.get().await?;
 
-    let asset_rows = c
-        .query(
-            "SELECT a.id, a.type, a.taken_at, a.width, a.height, a.duration_s, a.size_bytes,
-                    coalesce(a.favorite, false), a.camera, a.orig_path,
-                    o.key,
-                    pl.name AS place_name,
-                    at.text AS ocr_text
-               FROM assets a
-               LEFT JOIN LATERAL (
-                   SELECT key FROM objects
-                    WHERE bucket = 'media' AND asset_id = a.id AND trashed_at IS NULL
-                    LIMIT 1
-               ) o ON TRUE
-               LEFT JOIN LATERAL (
-                   SELECT p.name FROM edges e
-                     JOIN places p ON p.id::text = e.dst_id
-                    WHERE e.src_type = 'asset' AND e.src_id = a.id
-                      AND e.rel = 'taken_at' AND e.dst_type = 'place'
-                    LIMIT 1
-               ) pl ON TRUE
-               LEFT JOIN asset_text at ON at.asset_id = a.id
-              WHERE a.id = ANY($1)",
-            &[&ids],
-        )
-        .await?;
-
-    let people_rows = c
-        .query(
+    let vis_clause = if visible_only {
+        " AND NOT a.archived AND a.trashed_at IS NULL AND NOT a.locked"
+    } else {
+        ""
+    };
+    let asset_sql = format!(
+        "SELECT a.id, a.type, a.taken_at, a.width, a.height, a.duration_s, a.size_bytes,
+                coalesce(a.favorite, false), a.camera, a.orig_path,
+                o.key,
+                pl.name AS place_name,
+                at.text AS ocr_text
+           FROM assets a
+           LEFT JOIN LATERAL (
+               SELECT key FROM objects
+                WHERE bucket = 'media' AND asset_id = a.id AND trashed_at IS NULL
+                LIMIT 1
+           ) o ON TRUE
+           LEFT JOIN LATERAL (
+               SELECT p.name FROM edges e
+                 JOIN places p ON p.id::text = e.dst_id
+                WHERE e.src_type = 'asset' AND e.src_id = a.id
+                  AND e.rel = 'taken_at' AND e.dst_type = 'place'
+                LIMIT 1
+           ) pl ON TRUE
+           LEFT JOIN asset_text at ON at.asset_id = a.id
+          WHERE a.id = ANY($1){vis_clause}"
+    );
+    let id_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&ids];
+    let (asset_rows, people_rows) = tokio::try_join!(
+        c.query(&asset_sql, id_params),
+        c.query(
             "SELECT DISTINCT f.asset_id, p.id, p.display_name, p.kind
                FROM faces f
                JOIN persons p ON p.id = f.person_id
@@ -85,9 +90,9 @@ pub async fn hydrate_media_items(
                 AND NOT p.hidden
                 AND p.merged_into IS NULL
               ORDER BY f.asset_id, p.id",
-            &[&ids],
-        )
-        .await?;
+            id_params,
+        ),
+    )?;
     drop(c);
 
     let mut people_by_asset: HashMap<String, Vec<MediaPersonRef>> = HashMap::new();
@@ -205,7 +210,7 @@ pub async fn media_search(
 
         let ordered: Vec<(String, Option<f32>)> =
             rows.into_iter().map(|r| (r.get(0), None)).collect();
-        let items = hydrate_media_items(&app, &ordered).await?;
+        let items = hydrate_media_items(&app, &ordered, true).await?;
         let total = items.len();
         return Ok(Json(MediaSearchResponse {
             query: term,
@@ -250,7 +255,7 @@ pub async fn media_search(
 
     // Optional post-filters (`person_id`, `media_type`) before hydration
     ordered.truncate(limit * 2);
-    let mut items = hydrate_media_items(&app, &ordered).await?;
+    let mut items = hydrate_media_items(&app, &ordered, true).await?;
     if let Some(map) = transcript_snippets {
         for item in &mut items {
             if let Some(s) = map.get(&item.id).and_then(|v| v.as_str()) {
@@ -293,12 +298,13 @@ pub async fn similar_media(
         return Err(ApiError::NotFound);
     }
     let limit = q.limit.unwrap_or(24).clamp(1, 200);
-    let hits = app.ml.vectors.similar(&app.pool, &id, limit).await?;
+    let hits = app.ml.vectors.similar(&app.pool, &id, limit + 32).await?;
     let ordered: Vec<(String, Option<f32>)> = hits
         .into_iter()
         .map(|h| (h.id, Some(h.similarity)))
         .collect();
-    let items = hydrate_media_items(&app, &ordered).await?;
+    let mut items = hydrate_media_items(&app, &ordered, true).await?;
+    items.truncate(limit);
     let total = items.len();
     Ok(Json(MediaSearchResponse {
         query: format!("similar:{id}"),
@@ -316,7 +322,7 @@ pub async fn get_media_item(
     if !util::is_content_id(&id) {
         return Err(ApiError::NotFound);
     }
-    let mut items = hydrate_media_items(&app, &[(id, None)]).await?;
+    let mut items = hydrate_media_items(&app, &[(id, None)], false).await?;
     let item = items.pop().ok_or(ApiError::NotFound)?;
     Ok(Json(item))
 }

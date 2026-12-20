@@ -75,9 +75,7 @@ impl Principal {
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {
-        self.is_master
-            || self.role == AccountRole::Owner
-            || self.scopes.iter().any(|s| s == "admin" || s == scope)
+        self.is_master || self.scopes.iter().any(|s| s == "admin" || s == scope)
     }
 
     pub fn require_scope(&self, scope: &str) -> ApiResult<()> {
@@ -101,7 +99,6 @@ impl Principal {
 
     pub fn can_access_bucket(&self, bucket: &str) -> bool {
         self.is_master
-            || self.role == AccountRole::Owner
             || self.buckets.is_empty()
             || self.buckets.iter().any(|b| b == "*" || b == bucket)
     }
@@ -433,10 +430,14 @@ pub fn enforce_v1_route_policy(
         return principal.require_scope(needed);
     }
     if rel.starts_with("/drive") {
-        let needed = match *method {
-            Method::GET | Method::HEAD => "read",
-            Method::DELETE => "delete",
-            _ => "write",
+        let needed = if matches!(rel, "/drive/delete" | "/drive/trash/empty") {
+            "delete"
+        } else {
+            match *method {
+                Method::GET | Method::HEAD => "read",
+                Method::DELETE => "delete",
+                _ => "write",
+            }
         };
         return principal.require_bucket("files", needed);
     }
@@ -450,10 +451,14 @@ pub fn enforce_v1_route_policy(
         return principal.require_bucket("media", "media:search");
     }
     // Remaining /v1 photo/library/people/albums/assets routes map to bucket `media`
-    let needed = match *method {
-        Method::GET | Method::HEAD => "read",
-        Method::DELETE => "delete",
-        _ => "write",
+    let needed = if matches!(rel, "/assets/delete" | "/library/trash/empty") {
+        "delete"
+    } else {
+        match *method {
+            Method::GET | Method::HEAD => "read",
+            Method::DELETE => "delete",
+            _ => "write",
+        }
     };
     principal.require_bucket("media", needed)
 }
@@ -617,5 +622,42 @@ mod tests {
             enforce_v1_route_policy(&other_bucket_searcher, &Method::GET, "/v1/media/search")
                 .is_err()
         );
+
+        // Permanent delete POST routes require explicit "delete" scope, not just "write".
+        assert!(
+            enforce_v1_route_policy(&media_writer, &Method::POST, "/v1/assets/delete").is_err()
+        );
+        assert!(
+            enforce_v1_route_policy(&media_writer, &Method::POST, "/v1/library/trash/empty")
+                .is_err()
+        );
+        let files_writer = Principal {
+            buckets: vec!["files".into()],
+            ..media_writer.clone()
+        };
+        assert!(enforce_v1_route_policy(&files_writer, &Method::POST, "/v1/drive/delete").is_err());
+        assert!(
+            enforce_v1_route_policy(&files_writer, &Method::POST, "/v1/drive/trash/empty").is_err()
+        );
+
+        // Non-master API keys under the owner account must still obey their scopes and buckets.
+        let scoped_owner_key = Principal {
+            account_id: "owner".into(),
+            role: AccountRole::Owner,
+            key_id: Some("key_owner_ro".into()),
+            access_key_id: Some("ATLK789".into()),
+            scopes: vec!["read".into()],
+            buckets: vec!["media".into()],
+            quota_bytes: None,
+            is_master: false,
+        };
+        assert!(enforce_v1_route_policy(&scoped_owner_key, &Method::GET, "/v1/timeline").is_ok());
+        assert!(
+            enforce_v1_route_policy(&scoped_owner_key, &Method::POST, "/v1/assets/delete").is_err()
+        );
+        assert!(
+            enforce_v1_route_policy(&scoped_owner_key, &Method::GET, "/v1/drive/recent").is_err()
+        );
+        assert!(enforce_v1_route_policy(&scoped_owner_key, &Method::GET, "/v1/keys").is_err());
     }
 }

@@ -340,6 +340,11 @@ pub async fn create_key(
         .await?
         .ok_or(ApiError::BadRequest("unknown account"))?;
     let resolved_account_id: String = acct_row.get(0);
+    if resolved_account_id == "owner" && p.role != AccountRole::Owner {
+        return Err(ApiError::Forbidden(
+            "only owner may mint keys for the owner account",
+        ));
+    }
 
     let id = generate_prefixed_id("key", 8)?;
     let access_key_id = generate_access_key_id()?;
