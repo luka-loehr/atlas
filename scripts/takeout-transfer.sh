@@ -26,10 +26,10 @@ canonical() {            # "takeout-…-1-004 (1).zip" -> "takeout-…-1-004.zip
   basename "$1" | sed -E 's/ \(([0-9]+)\)\.zip$/.zip/'
 }
 
-remote_size() {          # printf %q: Dateiname sicher fuer die Remote-Shell quoten
+remote_size() {          # printf %q: safely quote remote path for remote shell
   local q
   q=$(printf '%q' "$REMOTE_DIR/$1")
-  ssh -o ConnectTimeout=15 "$HOST" "stat -c%s $q 2>/dev/null" 2>/dev/null
+  ssh -o ConnectTimeout=15 -- "$HOST" "stat -c%s $q 2>/dev/null" 2>/dev/null
 }
 
 while true; do
@@ -57,7 +57,7 @@ while true; do
     fi
 
     echo "TRANSFER-START $name ($((s1/1024/1024/1024))G) → atlas (LAN)"
-    if rsync -a --partial --timeout=120 "$zip" "$HOST:$REMOTE_DIR/$name"; then
+    if rsync -a -s --partial --timeout=120 -- "$zip" "$HOST:$REMOTE_DIR/$name"; then
       rsize=$(remote_size "$name")
       if [ "$rsize" = "$s1" ]; then
         rm -f "$zip"

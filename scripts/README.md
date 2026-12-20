@@ -35,7 +35,7 @@ any change to their scripts.
 | [`github-sync/`](github-sync/) | Every repo of the account and its orgs, cloned to `/srv/bulk/github` through a read-only GitHub App, run by the bulk backup right before it snapshots |
 | [`agentbrain-backup/`](agentbrain-backup/) | Sync your agentbrain memories to the server: the full archive, hourly, with a download-only backup key, verified and versioned (run by the bulk backup right before it snapshots, or on its own timer) |
 | [`alerts/`](alerts/) | Mail to the owner through an HTTP mail API: `OnFailure=` of the backup jobs, an hourly staleness/disk/SMART check, a weekly report, smartd warnings |
-| [`power/`](power/) | Host power units: keep Wake-on-LAN armed on the NIC, make the Intel RAPL energy counters readable so atlas-server can report CPU power, and the daily schedule (RTC wake at 10:00, power-off at 22:00) |
+| [`power/`](power/) | Host power units: keep Wake-on-LAN armed on the NIC, make the Intel RAPL energy counters readable so atlas-server can report CPU power, and the morning auto-boot schedule (RTC wake at 06:30 Mon–Fri, 08:00 Sat–Sun; optional legacy `atlas-poweroff.timer` disabled by default) |
 | [`power-button/`](power-button/) | Clean shutdown on three fast presses of the physical power button — logind is told to ignore the key and a small root daemon owns the gesture, because the firmware wins any long-press race |
 | [`proxy/`](proxy/) | Host side of `atlas dev --public`: persistent Caddy + named Cloudflare Tunnel units behind the stable `*.your-domain.com` dev subdomains, with the one-time Cloudflare bootstrap (`setup.sh`) |
 | [`motd/`](motd/) | Fast (`<100 ms`), four-line SSH login summary (`atlas-status` + `/etc/update-motd.d/00-atlas`, with `--plain` and `--json`) covering CPU/GPU temps, RAM/zram/PSI, mounts + backup snapshots, services and pending reboots |
@@ -61,8 +61,8 @@ any change to their scripts.
 | `atlas-backup-check.timer` | hourly at :30 ± 5 min, and 20 min after boot | [`alerts/install.sh`](alerts/install.sh) |
 | `atlas-backup-report.timer` | Mondays 09:00, `Persistent` | ″ |
 | `atlas-wol.service`, `atlas-rapl-readable.service` | boot | [`power/install.sh`](power/install.sh) |
-| `atlas-rtcwake.service` | boot and every shutdown (arms the RTC alarm for the next 10:00) | ″ |
-| `atlas-poweroff.timer` | daily 21:55 (schedules the 22:00 power-off), not `Persistent` | ″ |
+| `atlas-rtcwake.service` | boot and every shutdown (arms the RTC alarm for the next 06:30 Mon–Fri or 08:00 Sat–Sun) | ″ |
+| `atlas-poweroff.timer` | optional legacy daily 21:55 shutdown unit (disabled by default in `install.sh`), not `Persistent` | ″ |
 | `atlas-power-button.service` | boot | [`power-button/install.sh`](power-button/install.sh) |
 | `caddy.service`, `cloudflared.service` | boot (steady-state dev-proxy infra) | [`proxy/install.sh`](proxy/install.sh) |
 
@@ -112,23 +112,28 @@ overrides the guard. Re-running after a successful apply is a no-op.
 
 ## release-mac.sh
 
-Publishes the Mac app of a release for its Sparkle updates. Run on a Mac with
-the tag of an existing GitHub release:
+Builds, packages (`.dmg` + Sparkle `.zip`), optionally notarizes, checksums
+(SHA-256), and publishes the Atlas macOS app for a release tag:
 
 ```bash
-DEVELOPMENT_TEAM=<your Apple team ID> ./release-mac.sh v0.6.0
+DEVELOPMENT_TEAM=<your Apple team ID> ./release-mac.sh v0.7.0
+./release-mac.sh --adhoc --arch arm64 v0.7.0-local   # local unsigned test build
 ```
 
-It regenerates the Xcode project (`xcodegen`), archives the `Atlas` scheme,
-exports it signed with the team's Developer ID, has Apple notarize it, staples
-the ticket, zips the app as `Atlas-<version>.zip`, generates `appcast.xml`
-with Sparkle's `generate_appcast`, and uploads both to the release with
-`gh release upload --clobber`.
+It regenerates the Xcode project (`xcodegen`), archives the `Atlas` scheme
+(`--arch universal` by default, or `--arch arm64`), exports it signed with the
+team's Developer ID, notarizes and staples the ticket (unless `--skip-notarize`
+or `--adhoc`), builds a `.dmg` and Sparkle `.zip` plus SHA-256 checksums,
+generates `appcast.xml` with Sparkle's `generate_appcast`, and uploads the
+artifacts to the GitHub release with `gh release upload --clobber` (unless
+`--skip-upload`).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEVELOPMENT_TEAM` | — (required) | Apple team ID used for the archive and the Developer ID export |
+| `DEVELOPMENT_TEAM` | — (required unless `--adhoc`) | Apple team ID used for the archive and the Developer ID export |
 | `NOTARY_PROFILE` | `atlas-notary` | keychain profile for `notarytool` |
+| `ATLAS_MAC_ARCH` | `universal` | Default architecture slice(s) (`universal` or `arm64`) |
+| `DMG_VOLNAME` | `Atlas` | Mounted DMG volume name |
 
 Needed once per Mac: a "Developer ID Application" certificate of the team in
 the keychain, notarization credentials

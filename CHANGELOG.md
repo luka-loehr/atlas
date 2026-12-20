@@ -2,6 +2,24 @@
 
 All notable changes to Atlas are documented in this file.
 
+## [Unreleased] (v0.7.0 / v0.8.0)
+
+### Added
+- **Video Speech Transcription** (`db/migrations/0020_asset_transcripts.sql`, `crates/server/src/photos/assets/transcript.rs`): local CUDA ASR pipeline support for **NVIDIA Parakeet TDT 0.6B v3**, storing multilingual spoken transcripts and timestamped segments in `asset_transcripts` with PostgreSQL `simple` FTS (`asset_transcripts_fts_idx`) and `pg_trgm` trigram (`asset_transcripts_trgm_idx`) indexes; exposed via `GET`/`PUT /v1/assets/{id}/transcript` and integrated into `/v1/search` and `/v1/media/search` with matched `transcript_snippets`.
+- **Life & Relationship Graph** (`db/migrations/0021_life_graph.sql`, `crates/server/src/graph/`): cross-domain graph engine building `life_events` (chronological trips/chapters with cover asset, place, people, and summary), `person_connections` (shared assets/events, first/last seen, top places, affinity score), and typed `edges` (`co_appears_with`, `mentions` extracted from OCR and video speech, `in_event`, `near_duplicate`); exposed via `GET /v1/graph/stats`, `GET /v1/graph/person/{id}`, `GET /v1/graph/events`, and `POST /v1/graph/rebuild`, with graph-backed search boosting.
+- **Local VLM Scene & Document Intelligence** (`db/migrations/0022_asset_captions.sql`, `crates/server/src/photos/assets/caption.rs`): local CUDA vision-language captioning support for **Qwen3-VL-4B-Instruct**, storing dense scene/document captions, `scene_type`, normalized `tags`, and structured JSON `entities` in `asset_captions` with PostgreSQL FTS (`asset_captions_fts_idx`), `pg_trgm` trigram (`asset_captions_trgm_idx`), and GIN tag (`asset_captions_tags_idx`) indexes; exposed via `GET`/`PUT /v1/assets/{id}/caption` and fused into search with matched `caption_snippets`.
+- **Grounded Multi-Hop Memory & Reasoning** (`crates/server/src/photos/ask.rs`): new `GET`/`POST /v1/photos/ask` API answering natural-language questions strictly from real Postgres facts (zero hallucination) by traversing faces, `person_connections`, `life_events`, `mentions`, OCR, timestamped speech transcripts (`timestamp_s`), and VLM captions in parallel, returning `answer`, `total_matches`, `citations`, `related_people`, and `related_events`.
+
+### Changed & Fixed
+- **Swift App Audit & Upgrade (iOS, iPadOS, macOS)** (`app/`):
+  - Fixed thread-safety and concurrency issues: synchronized `AtlasAuth.token`, `DisplayColor.space`, and `MediaStore.thumbRemoved` with `Mutex`; replaced shared `JSONDecoder`/`JSONEncoder` statics with per-call instances; moved `Machine` WebSocket JSON decoding off `MainActor`; guarded `PHImageManager` continuation against double-resume; respected `Task` cancellation in `MediaCache.onDecodeQueue`.
+  - Hardened security and reliability: atomic Keychain updates with `kSecMatchLimitOne`; sanitized Drive download filenames against path traversal; used `URLComponents` for search query encoding; bounds-checked `AssetColumns.assets` and MP4 `moov` box offsets; fixed `WidgetShelf` background task client URL construction; guarded division-by-zero and `NaN` in scrubbers and formatters; cleaned up `NotificationCenter` observers and prefetch tasks on teardown/`deinit`.
+  - Upgraded search UX and performance: cancelled in-flight search tasks on keystrokes in iOS `SearchScreen`; avoided tearing down `UICollectionView` on every search result; added backwards-compatible decoding for optional `transcript_snippets` and `caption_snippets` from `/v1/search` and surfaced matched speech/scene context subtly in Search, Viewer, and InfoSheet on iOS and macOS.
+  - Removed dead code and polished UI: dropped unused dim `UIView` from `PhotoCell`, unused parameters in `DemoRenderer`, stale image state in `Thumb`/`CoverImage`, and replaced sparkle icons with native SF Symbols.
+- **Docs & Operational Scripts Audit**:
+  - Updated `README.md`, `docs/OVERVIEW.md`, `docs/SETUP.md`, and `scripts/README.md` for Atlas v0.7.0 / v0.8.0 intelligence, graph, and Apple app features, and synced `scripts/README.md` with the current RTC wake schedule and macOS DMG/Sparkle release flow.
+  - Hardened `scripts/takeout-transfer.sh` (`rsync -s --` and `ssh --` option/argument quoting) and added `EXIT` temp-directory cleanup traps to `scripts/atlas/models.sh`.
+
 ## [0.6.3] - 2026-12-20
 
 ### Fixed
