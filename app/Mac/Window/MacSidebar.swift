@@ -37,7 +37,7 @@ struct MacSidebar: View {
                         window.sidebar = .server
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
+                            Image(systemName: "play.circle.fill")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(OnboardingContent.oceanBlue)
                             Text("Demo Mode")

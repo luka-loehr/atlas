@@ -100,13 +100,13 @@ final class SparklineView: PlatformView {
     private func restart() {
         link?.invalidate()
         link = nil
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         guard window != nil else { return }
         let l = displayLink(target: self, selector: #selector(tick))
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
         l.add(to: .main, forMode: .common)
         link = l
         // nothing to draw while the window is hidden or covered
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(occlusion),
                                                name: NSWindow.didChangeOcclusionStateNotification, object: window)
         occlusion()
@@ -135,6 +135,9 @@ final class SparklineView: PlatformView {
 
     deinit {
         link?.invalidate()
+        #if os(macOS)
+        NotificationCenter.default.removeObserver(self)
+        #endif
     }
 
     private func place() {
@@ -169,11 +172,12 @@ final class SparklineView: PlatformView {
         }
         let curve = LiveChart.smooth(xy)
         line.path = curve
-        let fill = curve.mutableCopy()!
-        fill.addLine(to: CGPoint(x: xy[xy.count - 1].x, y: size.height))
-        fill.addLine(to: CGPoint(x: xy[0].x, y: size.height))
-        fill.closeSubpath()
-        area.path = fill
+        if let fill = curve.mutableCopy() {
+            fill.addLine(to: CGPoint(x: xy[xy.count - 1].x, y: size.height))
+            fill.addLine(to: CGPoint(x: xy[0].x, y: size.height))
+            fill.closeSubpath()
+            area.path = fill
+        }
     }
 }
 

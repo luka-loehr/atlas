@@ -9,6 +9,8 @@ struct MacPhotoBrowser: View {
     let source: PhotoSource
     /// Search results come with their photos.
     var given: [Asset]? = nil
+    /// Optional matched speech/scene snippets keyed by asset ID (from Search).
+    var searchSnippets: [String: PhotoClient.SearchSnippet] = [:]
     /// Floats over the top of the grid, under the toolbar (how a search was
     /// read), as on the iPhone: the photos scroll on beneath it.
     var header: AnyView? = nil
@@ -193,6 +195,7 @@ struct MacPhotoBrowser: View {
             }
             if let viewing {
                 MacViewer(library: library, assets: shown, current: Binding(get: { viewing }, set: { self.viewing = $0 }),
+                          searchSnippets: searchSnippets,
                           onClose: closeViewer,
                           onFavorite: { actions(for: [viewing]).toggleFavorite?() })
                     // the window's full height, up to its top edge: the
@@ -210,7 +213,7 @@ struct MacPhotoBrowser: View {
     @ViewBuilder
     private var inspector: some View {
         if let asset = window.inspected {
-            InfoSheet(library: library, asset: asset)
+            InfoSheet(library: library, asset: asset, searchSnippet: searchSnippets[asset.id])
                 .environment(\.openPerson, OpenPersonAction { person in window.open(person) })
         } else {
             ContentUnavailableView(selection.count > 1 ? "\(selection.count.formatted()) Items Selected" : "No Selection",

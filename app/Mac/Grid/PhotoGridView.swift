@@ -100,6 +100,11 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
         prefetches = [:]
     }
 
+    deinit {
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        for t in prefetches.values { t.cancel() }
+    }
+
     // MARK: Geometry
 
     private var width: CGFloat { clip?.bounds.width ?? bounds.width }

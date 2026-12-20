@@ -6,8 +6,7 @@ struct SearchScreen: View {
     @State private var query = ""
     @State private var result = PhotoClient.SearchResult()
     @State private var searching = false
-    /// Bumped with every new result, so the grid reloads (and goes to the top).
-    @State private var revision = 0
+    @State private var searchTask: Task<Void, Never>?
     /// From the library: its top people, place and this year.
     @State private var example = SearchExample.placeholder
     /// Avoids double-running when a deep link sets `query` and fires immediately.
@@ -33,11 +32,20 @@ struct SearchScreen: View {
                     // photo under the finger, newest first
                     // the photos run under the status bar and the pills of
                     // how the search was read, which float over them
+                    let snippets = result.snippetsByAsset
                     AssetGrid(library: library, assets: result.items, selection: nil,
-                              onRefresh: { await run(query) }, underBar: true)
-                        .id(revision)
+                              onRefresh: { await run(query, immediate: true) }, underBar: true,
+                              searchSnippets: snippets)
                         .overlay(alignment: .top) {
-                            QueryChips(parts: result.understood, persons: result.persons, library: library)
+                            VStack(alignment: .leading, spacing: 6) {
+                                QueryChips(parts: result.understood, persons: result.persons, library: library)
+                                if let lead = result.leadSnippet {
+                                    SearchSnippetPill(snippet: lead.snippet, maxLines: 1)
+                                        .padding(.horizontal, 12)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                 }
             }
@@ -77,7 +85,12 @@ struct SearchScreen: View {
                 return
             }
             if old.isEmpty, !q.isEmpty { Task { await library.client.warmSearch() } }
-            Task { await run(q) }
+            searchTask?.cancel()
+            searchTask = Task { await run(q) }
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
         }
         .task(id: linkedSearch) {
             guard let pending = linkedSearch else { return }
@@ -91,6 +104,7 @@ struct SearchScreen: View {
             for _ in 0..<50 where library.host.isEmpty {
                 try? await Task.sleep(for: .milliseconds(100))
             }
+            searchTask?.cancel()
             await run(term, immediate: true)
             if lastLinkedQuery == term { lastLinkedQuery = nil }
         }
@@ -108,14 +122,20 @@ struct SearchScreen: View {
         guard term.count >= 2 else { result = PhotoClient.SearchResult(); searching = false; return }
         searching = true
         if !immediate {
-            try? await Task.sleep(for: .milliseconds(250))   // debounce
-            guard term == query.trimmingCharacters(in: .whitespaces) else { return }
+            try? await Task.sleep(for: .milliseconds(220))   // debounce
+            guard !Task.isCancelled, term == query.trimmingCharacters(in: .whitespaces) else { return }
         }
-        let found = (try? await library.client.search(term)) ?? PhotoClient.SearchResult()
-        guard term == query.trimmingCharacters(in: .whitespaces) else { return }
-        result = found
-        revision &+= 1
-        searching = false
+        do {
+            let found = try await library.client.search(term)
+            guard !Task.isCancelled, term == query.trimmingCharacters(in: .whitespaces) else { return }
+            result = found
+            searching = false
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, term == query.trimmingCharacters(in: .whitespaces) else { return }
+            result = PhotoClient.SearchResult()
+            searching = false
+        }
     }
 
 }

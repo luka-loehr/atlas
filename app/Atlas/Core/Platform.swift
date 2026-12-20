@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 #if os(iOS)
 import UIKit
 #else
@@ -66,7 +67,11 @@ extension PlatformImage {
 /// The color space of the main display, read on the main thread (at launch
 /// and when the displays change) for the decoders to draw into.
 enum DisplayColor {
-    nonisolated(unsafe) static var space: CGColorSpace?
+    private static let lock = Mutex<CGColorSpace?>(nil)
+    static var space: CGColorSpace? {
+        get { lock.withLock { $0 } }
+        set { lock.withLock { $0 = newValue } }
+    }
 
     @MainActor static func update() {
         space = NSScreen.main?.colorSpace?.cgColorSpace

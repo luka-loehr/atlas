@@ -157,7 +157,7 @@ final class MediaStore: @unchecked Sendable {
     /// Where the grid thumbnail of `id` lives (whether or not it is there yet).
     func thumbURL(_ id: String) -> URL {
         thumbDirectory.appendingPathComponent(Self.shard(id), isDirectory: true)
-            .appendingPathComponent(id + ".webp")
+            .appendingPathComponent(Self.safe(id) + ".webp")
     }
 
     private func budgetedURL(_ key: Key, ext: String) -> URL {
@@ -257,7 +257,11 @@ final class MediaStore: @unchecked Sendable {
     /// Told when a grid thumbnail leaves the store (made again on the
     /// server, or undecodable): copies derived from it go too (the Mac's
     /// grid tiles).
-    nonisolated(unsafe) static var thumbRemoved: (@Sendable (String) -> Void)?
+    private static let thumbRemovedLock = Mutex<(@Sendable (String) -> Void)?>(nil)
+    static var thumbRemoved: (@Sendable (String) -> Void)? {
+        get { thumbRemovedLock.withLock { $0 } }
+        set { thumbRemovedLock.withLock { $0 = newValue } }
+    }
 
     /// A file that failed to decode is removed so it is fetched again.
     func remove(_ key: Key) {

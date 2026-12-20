@@ -45,23 +45,29 @@ struct TerminalBridge: PlatformViewRepresentable {
     final class Coordinator: NSObject, TerminalViewDelegate {
         private weak var terminal: TerminalView?
         private var socket: URLSessionWebSocketTask?
+        private var closed = false
+
+        deinit { close() }
 
         func attach(_ terminal: TerminalView, api: API) {
+            close()
+            closed = false
             self.terminal = terminal
-            let socket = URLSession.shared.webSocketTask(with: api.webSocketRequest("system/terminal"))
+            let socket = API.session.webSocketTask(with: api.webSocketRequest("system/terminal"))
             self.socket = socket
             socket.resume()
             receive()
         }
 
         func close() {
+            closed = true
             socket?.cancel(with: .goingAway, reason: nil)
             socket = nil
         }
 
         private func receive() {
             socket?.receive { [weak self] result in
-                guard let self else { return }
+                guard let self, !self.closed else { return }
                 switch result {
                 case .success(.data(let data)):
                     let bytes = [UInt8](data)
@@ -74,6 +80,7 @@ struct TerminalBridge: PlatformViewRepresentable {
                 case .success:
                     self.receive()
                 case .failure:
+                    guard !self.closed else { return }
                     DispatchQueue.main.async {
                         self.terminal?.feed(text: "\r\n\u{1b}[31m" + "— Disconnected —" + "\u{1b}[0m\r\n")
                     }

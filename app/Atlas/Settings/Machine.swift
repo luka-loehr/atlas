@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// One reading of the machine, as the server streams them.
-struct MetricSample: Decodable, Identifiable {
+struct MetricSample: Decodable, Identifiable, Sendable {
     var ts: Double
     var cpu: Double
     var mem: Double
@@ -132,7 +132,7 @@ final class Machine {
         }
         // wait until the caller goes away
         while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-        watchers -= 1
+        watchers = max(0, watchers - 1)
         if watchers == 0 {
             watcher?.cancel()
             watcher = nil
@@ -170,7 +170,7 @@ final class Machine {
             }
         }
         while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-        watchers -= 1
+        watchers = max(0, watchers - 1)
         if watchers == 0 {
             watcher?.cancel()
             watcher = nil
@@ -191,7 +191,6 @@ final class Machine {
     private(set) var snapshot: SystemSnapshot?
     private(set) var services: ServiceReport?
     private(set) var drives: DriveReport?
-    @ObservationIgnored private let decoder = JSONDecoder()
 
     var latest: MetricSample? { samples.last }
 
@@ -214,7 +213,7 @@ final class Machine {
 
     /// Runs until the calling task is cancelled; reconnects on drops.
     func watch(_ api: API) async {
-        struct History: Decodable { var history: [MetricSample] }
+        struct History: Decodable, Sendable { var history: [MetricSample] }
         let request = api.webSocketRequest("system/live")
 
         while !Task.isCancelled {
@@ -223,9 +222,19 @@ final class Machine {
             do {
                 while !Task.isCancelled {
                     guard case .string(let text) = try await socket.receive(), let data = text.data(using: .utf8) else { continue }
-                    if let history = try? decoder.decode(History.self, from: data) {
-                        samples = history.history
-                    } else if let sample = try? decoder.decode(MetricSample.self, from: data) {
+                    let decoded: (history: [MetricSample]?, sample: MetricSample?) = await Task.detached(priority: .utility) {
+                        let d = JSONDecoder()
+                        if let history = try? d.decode(History.self, from: data) {
+                            return (history.history, nil)
+                        } else if let sample = try? d.decode(MetricSample.self, from: data) {
+                            return (nil, sample)
+                        }
+                        return (nil, nil)
+                    }.value
+                    guard !Task.isCancelled else { break }
+                    if let history = decoded.history {
+                        samples = history
+                    } else if let sample = decoded.sample {
                         samples.append(sample)
                         if samples.count > 1200 { samples.removeFirst(samples.count - 1200) }
                     }

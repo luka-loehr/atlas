@@ -44,10 +44,13 @@ struct DriveFolderScreen: View {
         .task { if !searchMode { await load() } }
         .task(id: searchText) {
             guard searchMode else { return }
-            guard !searchText.isEmpty else { results = nil; return }
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { results = nil; return }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            results = try? await client.search(searchText)
+            if let found = try? await client.search(trimmed), !Task.isCancelled {
+                results = found
+            }
         }
         .quickLookPreview($previewURL)
         .sheet(item: $shareBundle) { bundle in

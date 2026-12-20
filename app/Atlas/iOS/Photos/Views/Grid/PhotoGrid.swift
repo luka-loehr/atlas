@@ -37,6 +37,8 @@ struct PhotoGrid: UIViewControllerRepresentable {
     /// The viewer opened from the grid was closed (it may have archived,
     /// deleted or moved what the grid shows).
     var onViewerClosed: () -> Void = {}
+    /// Optional matched speech/scene snippets keyed by asset ID (from Search).
+    var searchSnippets: [String: PhotoClient.SearchSnippet] = [:]
 
     func makeUIViewController(context: Context) -> PhotoGridController {
         let c = PhotoGridController()
@@ -48,6 +50,10 @@ struct PhotoGrid: UIViewControllerRepresentable {
     func updateUIViewController(_ c: PhotoGridController, context: Context) {
         proxy.controller = c
         c.apply(self)
+    }
+
+    static func dismantleUIViewController(_ c: PhotoGridController, coordinator: ()) {
+        c.teardown()
     }
 }
 

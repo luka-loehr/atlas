@@ -15,6 +15,8 @@ struct AssetGrid: View {
     /// The photos run up under the navigation bar, with the Library's shade
     /// behind the title (a screen of its own; not under the search chips).
     var underBar = false
+    /// Optional matched speech/scene snippets keyed by asset ID (from Search).
+    var searchSnippets: [String: PhotoClient.SearchSnippet] = [:]
     @State private var proxy = PhotoGridProxy()
     @State private var order = AssetOrder()
 
@@ -27,7 +29,8 @@ struct AssetGrid: View {
                   onToggle: { asset in withAnimation(.snappy(duration: 0.26)) { selection?.toggle(asset.id) } },
                   menu: { _ in UIMenu(children: []) },
                   onRefresh: onRefresh,
-                  onViewerClosed: onViewerClosed)
+                  onViewerClosed: onViewerClosed,
+                  searchSnippets: searchSnippets)
             .ignoresSafeArea(edges: underBar ? .all : .bottom)
     }
 }

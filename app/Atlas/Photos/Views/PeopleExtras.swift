@@ -144,3 +144,30 @@ private struct PersonChipLink<Label: View>: View {
         }
     }
 }
+
+/// Crisp, minimal matched speech/scene context pill surfaced subtly in the
+/// viewer (or search header) when `/v1/search` returns `transcript_snippets`
+/// or `caption_snippets`.
+struct SearchSnippetPill: View {
+    let snippet: PhotoClient.SearchSnippet
+    var maxLines: Int = 2
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: snippet.symbol)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(snippet.text)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .lineLimit(maxLines)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(snippet.label): \(snippet.text)")
+    }
+}

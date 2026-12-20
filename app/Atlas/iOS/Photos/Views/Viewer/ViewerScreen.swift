@@ -16,6 +16,8 @@ struct ViewerScreen: View {
     var library: Library
     var assets: [Asset]
     var start: Asset
+    /// Optional matched speech/scene snippets keyed by asset ID (from Search).
+    var searchSnippets: [String: PhotoClient.SearchSnippet] = [:]
     /// Set when the viewer is presented from UIKit (the photo grid), which
     /// dismisses it itself; else the SwiftUI presentation is dismissed.
     var onClose: (() -> Void)? = nil
@@ -91,7 +93,7 @@ struct ViewerScreen: View {
             PlaybackAudio.deactivate()
         }
         .sheet(item: $infoAsset) { a in
-            InfoSheet(library: library, asset: a)
+            InfoSheet(library: library, asset: a, searchSnippet: searchSnippets[a.id])
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $shareBundle) { b in
@@ -123,6 +125,12 @@ struct ViewerScreen: View {
         let screenHeight = ScreenSize.bounds.height
         VStack(spacing: 0) {
             topBar(asset)
+            if let snippet = searchSnippets[asset.id] {
+                SearchSnippetPill(snippet: snippet, maxLines: 2)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 16)
+                    .transition(.opacity)
+            }
             Spacer()
             VStack(spacing: 19) {
                 FilmstripView(assets: pages, index: $index, motion: motion)
@@ -336,7 +344,7 @@ struct ViewerScreen: View {
         if cal.isDateInYesterday(d) { return "Yesterday" }
         let f: DateFormatter
         if let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: Date())).day,
-           days < 7 {
+           (0..<7).contains(days) {
             f = Self.weekday
         } else {
             f = cal.isDate(d, equalTo: Date(), toGranularity: .year) ? Self.dayThisYear : Self.dayOtherYear

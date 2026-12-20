@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // Payloads from the Atlas server.
 
@@ -42,8 +43,9 @@ struct AssetColumns: Codable, Sendable {
     /// server sends is turned into the instant that reads the same here: a
     /// photo taken at 18:00 in Bangkok shows 18:00, wherever the phone is.
     var assets: [Asset] {
+        let count = min(id.count, t.count, w.count, h.count, v.count, d.count, f.count)
         let zone = TimeZone.current
-        return id.indices.map { i in
+        return (0..<count).map { i in
             let wall = TimeInterval(t[i])
             let taken: Date? = t[i] > 0
                 ? Date(timeIntervalSince1970: wall - TimeInterval(zone.secondsFromGMT(for: Date(timeIntervalSince1970: wall))))
@@ -80,7 +82,11 @@ enum SpecialAlbum {
 /// (see `Session`); it is mirrored here once so the thousands of thumbnail
 /// requests of a scroll do not each go to the keychain.
 enum AtlasAuth {
-    nonisolated(unsafe) static var token = ""
+    private static let lock = Mutex("")
+    static var token: String {
+        get { lock.withLock { $0 } }
+        set { lock.withLock { $0 = newValue } }
+    }
 
     /// Adds the Authorization header.
     static func apply(to req: inout URLRequest) {
@@ -111,7 +117,9 @@ struct PhotoClient: Sendable {
 
     var isDemo: Bool { DemoStore.isDemoHost(host) }
 
-    static let decoder: JSONDecoder = {
+    static var decoder: JSONDecoder { makeDecoder() }
+
+    static func makeDecoder() -> JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
@@ -122,12 +130,19 @@ struct PhotoClient: Sendable {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad date \(text)"))
         }
         return d
-    }()
+    }
 
-    func url(_ path: String) -> URL? { URL(string: "\(host)/v1\(path)") }
+    func url(_ path: String, query: [URLQueryItem] = []) -> URL? {
+        guard let base = URL(string: "\(host)/v1\(path)") else { return nil }
+        guard !query.isEmpty, var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return base
+        }
+        components.queryItems = query
+        return components.url ?? base
+    }
 
-    func get<T: Decodable>(_ path: String) async throws -> T {
-        guard let url = url(path) else { throw URLError(.badURL) }
+    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        guard let url = url(path, query: query) else { throw URLError(.badURL) }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         AtlasAuth.apply(to: &req)
@@ -135,7 +150,7 @@ struct PhotoClient: Sendable {
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
-        return try Self.decoder.decode(T.self, from: data)
+        return try Self.makeDecoder().decode(T.self, from: data)
     }
 
     // MARK: Timeline (month buckets)
@@ -185,7 +200,32 @@ struct PhotoClient: Sendable {
         return r.assets.assets
     }
 
-    struct SearchResult {
+    /// Matched speech transcript or scene caption context returned by `/v1/search`.
+    struct SearchSnippet: Equatable, Hashable, Sendable {
+        enum Kind: Equatable, Hashable, Sendable {
+            case transcript
+            case caption
+        }
+
+        let kind: Kind
+        let text: String
+
+        var symbol: String {
+            switch kind {
+            case .transcript: "waveform"
+            case .caption: "eye"
+            }
+        }
+
+        var label: String {
+            switch kind {
+            case .transcript: "Spoken"
+            case .caption: "Scene"
+            }
+        }
+    }
+
+    struct SearchResult: Sendable {
         var persons: [Person] = []
         var items: [Asset] = []
         /// false when the model worker is down and only names, places and
@@ -193,6 +233,34 @@ struct PhotoClient: Sendable {
         var semantic = true
         /// how the server read the query: people, pets, places, dates, text
         var understood: [QueryPart] = []
+        /// Optional matched spoken transcript excerpts keyed by asset ID.
+        var transcriptSnippets: [String: String] = [:]
+        /// Optional matched scene caption excerpts keyed by asset ID.
+        var captionSnippets: [String: String] = [:]
+
+        /// Unified per-asset snippet map (prefers speech transcript when both exist).
+        var snippetsByAsset: [String: SearchSnippet] {
+            var out: [String: SearchSnippet] = [:]
+            for (id, raw) in captionSnippets {
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { out[id] = SearchSnippet(kind: .caption, text: clean) }
+            }
+            for (id, raw) in transcriptSnippets {
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { out[id] = SearchSnippet(kind: .transcript, text: clean) }
+            }
+            return out
+        }
+
+        /// First matched snippet in result order, for subtle search-header context.
+        var leadSnippet: (asset: Asset, snippet: SearchSnippet)? {
+            let map = snippetsByAsset
+            guard !map.isEmpty else { return nil }
+            for asset in items {
+                if let s = map[asset.id] { return (asset, s) }
+            }
+            return nil
+        }
     }
 
     /// One part of a search as the server read it ("Alex" a person, "Spain"
@@ -240,11 +308,18 @@ struct PhotoClient: Sendable {
             let people: [Person]?
             let semantic: String?
             let understood: [QueryPart]?
+            let transcript_snippets: [String: String]?
+            let caption_snippets: [String: String]?
         }
-        let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(.init(charactersIn: "&+="))) ?? q
-        let r: R = try await get("/search?q=\(enc)")
-        return SearchResult(persons: r.people ?? [], items: r.assets.assets, semantic: r.semantic != "unavailable",
-                            understood: r.understood ?? [])
+        let r: R = try await get("/search", query: [URLQueryItem(name: "q", value: q)])
+        return SearchResult(
+            persons: r.people ?? [],
+            items: r.assets.assets,
+            semantic: r.semantic != "unavailable",
+            understood: r.understood ?? [],
+            transcriptSnippets: r.transcript_snippets ?? [:],
+            captionSnippets: r.caption_snippets ?? [:]
+        )
     }
 
     // content-addressed, immutable URLs — safe to cache forever

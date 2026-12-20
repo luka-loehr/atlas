@@ -14,6 +14,8 @@ struct MacViewer: View {
     var library: Library
     let assets: [Asset]
     @Binding var current: String?
+    /// Optional matched speech/scene snippets keyed by asset ID (from Search).
+    var searchSnippets: [String: PhotoClient.SearchSnippet] = [:]
     var onClose: () -> Void
     var onFavorite: () -> Void
 
@@ -50,12 +52,23 @@ struct MacViewer: View {
                 .id(asset.id)
                 .transition(.identity)
                 edgeButtons(index)
+                if window.viewerChrome, let snippet = searchSnippets[asset.id] {
+                    VStack {
+                        SearchSnippetPill(snippet: snippet, maxLines: 2)
+                            .frame(maxWidth: 520)
+                            .padding(.top, 58)
+                            .padding(.horizontal, 24)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                }
             }
         }
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { show(current); focused = true; focusCache() }
+        .onDisappear { catchUp?.cancel(); catchUp = nil }
         // opened on another photo, or a deleted photo left: follow the browser
         .onChange(of: current) { if current != shown && catchUp == nil { show(current); focusCache() } }
         .onChange(of: assets.count) { show(shown) }
@@ -317,6 +330,10 @@ final class ZoomScrollView: NSScrollView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     func set(image: NSImage, pixelSize: CGSize) {
         if imageView.image !== image { imageView.image = image }
         guard self.pixelSize != pixelSize else { return }
@@ -501,6 +518,10 @@ final class VideoSurface: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     func attach(_ player: AVPlayer) {
         playerLayer.player = player
         if pip == nil, AVPictureInPictureController.isPictureInPictureSupported() {
@@ -652,7 +673,7 @@ struct VideoBar: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in
                     guard duration > 0 else { return }
-                    let t = min(max(g.location.x / geo.size.width, 0), 1) * duration
+                    let t = min(max(g.location.x / max(geo.size.width, 1), 0), 1) * duration
                     scrubbing = t
                     player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 }

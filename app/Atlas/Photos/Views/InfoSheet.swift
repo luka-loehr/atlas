@@ -8,6 +8,8 @@ import MapKit
 struct InfoSheet: View {
     var library: Library
     var asset: Asset
+    /// Optional matched speech/scene excerpt when opened from Search.
+    var searchSnippet: PhotoClient.SearchSnippet? = nil
 
     @State private var info: AssetInfo?
     @State private var faces: [AssetFace] = []
@@ -35,6 +37,7 @@ struct InfoSheet: View {
             VStack(alignment: .leading, spacing: 18) {
                 personFlow
                 dateRow
+                searchSnippetCard
                 cameraCard
                 mapCard
                 textCard
@@ -154,6 +157,26 @@ struct InfoSheet: View {
         if let n = e.fNumber { out.append("ƒ\(n.formatted(.number.precision(.fractionLength(0...1))))") }
         if let t = e.exposureTime { out.append("\(t) s") }
         return out
+    }
+
+    // MARK: - Matched search context (speech transcript / scene caption)
+
+    @ViewBuilder
+    private var searchSnippetCard: some View {
+        if let snippet = searchSnippet, !snippet.text.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(snippet.label, systemImage: snippet.symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(snippet.text)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .lineLimit(6)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
+        }
     }
 
     // MARK: - Text in the photo

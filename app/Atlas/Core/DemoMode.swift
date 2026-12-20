@@ -601,11 +601,26 @@ final class DemoStore: @unchecked Sendable {
             }
 
             scored.sort { a, b in a.1 != b.1 ? a.1 > b.1 : a.0.takenAt > b.0.takenAt }
+            var captionSnippets: [String: String] = [:]
+            var transcriptSnippets: [String: String] = [:]
+            if !semanticTerms.isEmpty {
+                for (p, _) in scored.prefix(8) {
+                    if p.isVideo {
+                        transcriptSnippets[p.id] = p.ocrText ?? p.title
+                    } else if let text = p.ocrText, !text.isEmpty {
+                        captionSnippets[p.id] = text.replacingOccurrences(of: "\n", with: " ")
+                    } else {
+                        captionSnippets[p.id] = "\(p.title) — \(p.placeName)"
+                    }
+                }
+            }
             return PhotoClient.SearchResult(
                 persons: matchedPeople,
                 items: scored.map(\.0.asset),
                 semantic: true,
-                understood: understood
+                understood: understood,
+                transcriptSnippets: transcriptSnippets,
+                captionSnippets: captionSnippets
             )
         }
     }
@@ -811,7 +826,9 @@ final class DemoStore: @unchecked Sendable {
     func driveDownload(_ file: DriveFile) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("atlas-demo-drive-\(file.hash)", isDirectory: true)
-        let dest = dir.appendingPathComponent(file.name)
+        let safeName = (file.name as NSString).lastPathComponent
+        let cleanName = safeName.isEmpty || safeName == "." || safeName == ".." ? file.hash : safeName
+        let dest = dir.appendingPathComponent(cleanName)
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let body: String = lock.withLock {
@@ -1512,7 +1529,7 @@ final class DemoRenderer: @unchecked Sendable {
         let key = "grid:\(id)@\(pixels)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let side = max(96, min(pixels, 512))
-        guard let cg = renderPhoto(id: id, width: side, height: side, cropSquare: true) else { return nil }
+        guard let cg = renderPhoto(id: id, width: side, height: side) else { return nil }
         let img = Self.wrap(cg)
         cache.setObject(img, forKey: key, cost: img.decodedCost)
         return img
@@ -1542,7 +1559,7 @@ final class DemoRenderer: @unchecked Sendable {
             let scale = Double(maxSide) / Double(max(w, h))
             let rw = max(120, Int((Double(w) * scale).rounded()))
             let rh = max(120, Int((Double(h) * scale).rounded()))
-            cg = renderPhoto(id: id, width: rw, height: rh, cropSquare: false)
+            cg = renderPhoto(id: id, width: rw, height: rh)
         } else {
             cg = nil
         }
@@ -1554,7 +1571,7 @@ final class DemoRenderer: @unchecked Sendable {
     }
 
     func writeShareableJPEG(id: String, named name: String, in folder: URL) -> URL? {
-        guard let cg = renderPhoto(id: id, width: 1200, height: 900, cropSquare: false) else { return nil }
+        guard let cg = renderPhoto(id: id, width: 1200, height: 900) else { return nil }
         let dest = folder.appendingPathComponent("\(name).jpg")
         try? FileManager.default.removeItem(at: dest)
         guard let destination = CGImageDestinationCreateWithURL(dest as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
@@ -1578,7 +1595,7 @@ final class DemoRenderer: @unchecked Sendable {
 
     // MARK: - CoreGraphics Scene Painting
 
-    private func renderPhoto(id: String, width: Int, height: Int, cropSquare: Bool) -> CGImage? {
+    private func renderPhoto(id: String, width: Int, height: Int) -> CGImage? {
         let style = DemoStore.shared.photo(id: id)?.scene ?? .coastSunset(hueShift: 0)
         let seed = id.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -1602,7 +1619,7 @@ final class DemoRenderer: @unchecked Sendable {
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h * 0.38))
             drawGlow(ctx, center: CGPoint(x: w * 0.66, y: h * 0.34), radius: w * 0.24, color: rgba(0.98, 0.76, 0.46, 0.45))
             // Headland cliff silhouette
-            drawRidge(ctx, width: w, height: h, baseY: h * 0.34, peakY: h * 0.54, seed: seed, color: rgba(0.09, 0.11, 0.16, 0.94))
+            drawRidge(ctx, width: w, height: h, baseY: h * 0.34, peakY: h * 0.54, color: rgba(0.09, 0.11, 0.16, 0.94))
 
         case .alpineDawn(let snow):
             drawLinearGradient(ctx, rect, colors: snow
@@ -1700,7 +1717,7 @@ final class DemoRenderer: @unchecked Sendable {
             ], locations: [0, 0.62, 1.0])
             drawStars(ctx, width: w, height: h, count: 55, seed: seed + 11)
             drawGlow(ctx, center: CGPoint(x: w * 0.5, y: h * 0.24), radius: w * 0.22, color: rgba(1.0, 0.58, 0.24, 0.72))
-            drawRidge(ctx, width: w, height: h, baseY: h * 0.18, peakY: h * 0.30, seed: seed, color: rgba(0.08, 0.06, 0.08, 0.96))
+            drawRidge(ctx, width: w, height: h, baseY: h * 0.18, peakY: h * 0.30, color: rgba(0.08, 0.06, 0.08, 0.96))
 
         case .cafeMorning:
             drawLinearGradient(ctx, rect, colors: [
@@ -1773,7 +1790,6 @@ final class DemoRenderer: @unchecked Sendable {
             ])
         }
 
-        _ = cropSquare
         return ctx.makeImage()
     }
 
@@ -1851,7 +1867,7 @@ final class DemoRenderer: @unchecked Sendable {
     }
 
     private func drawRidge(_ ctx: CGContext, width w: CGFloat, height h: CGFloat,
-                           baseY: CGFloat, peakY: CGFloat, seed: Int, color: CGColor) {
+                           baseY: CGFloat, peakY: CGFloat, color: CGColor) {
         ctx.setFillColor(color)
         ctx.beginPath()
         ctx.move(to: CGPoint(x: 0, y: 0))
@@ -1865,7 +1881,6 @@ final class DemoRenderer: @unchecked Sendable {
         ctx.addLine(to: CGPoint(x: w, y: 0))
         ctx.closePath()
         ctx.fillPath()
-        _ = seed
     }
 
     private func drawStars(_ ctx: CGContext, width w: CGFloat, height h: CGFloat, count: Int, seed: Int) {

@@ -110,6 +110,7 @@ struct CoverImage: View {
     var library: Library
     var id: String?
     @State private var image: UIImage?
+    @State private var loadedID: String?
     @Environment(\.displayScale) private var scale
 
     var body: some View {
@@ -137,14 +138,28 @@ struct CoverImage: View {
     private func load(_ px: CGFloat) async {
         guard let id, px > 0,
               let small = library.client.thumbURL(id, 512),
-              let big = library.client.thumbURL(id, 2048) else { return }
-        let cache = MediaCache.shared
-        if let sharp = cache.cached(big, maxPixel: px) { image = sharp; return }
-        if image == nil {
-            image = cache.cached(small)
-            if image == nil { image = await cache.load(small) }
+              let big = library.client.thumbURL(id, 2048) else {
+            if image != nil { image = nil }
+            loadedID = nil
+            return
         }
-        if let sharp = await cache.load(big, maxPixel: px) { image = sharp }
+        let cache = MediaCache.shared
+        if let sharp = cache.cached(big, maxPixel: px) {
+            image = sharp
+            loadedID = id
+            return
+        }
+        if loadedID != id || image == nil {
+            image = cache.cached(small)
+            loadedID = id
+            if image == nil, let loaded = await cache.load(small), !Task.isCancelled {
+                image = loaded
+            }
+        }
+        if let sharp = await cache.load(big, maxPixel: px), !Task.isCancelled {
+            image = sharp
+            loadedID = id
+        }
     }
 }
 

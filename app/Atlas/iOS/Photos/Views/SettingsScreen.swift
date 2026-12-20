@@ -10,7 +10,7 @@ struct SettingsScreen: View {
 
     @State private var showTerminal = false
     /// ATLAS_SCREEN=server opens a simulator on the server screen.
-    @State private var showServer = ProcessInfo.processInfo.environment["ATLAS_SCREEN"] == "server"
+    @State private var showServer = SimulatorHooks.screen == "server"
     @State private var storage = StorageUse()
     @State private var cacheChoice: Int64 = MediaStore.chosenBudget ?? 0
     /// The photos per row the grids open with; a pinch still changes them.
@@ -26,7 +26,7 @@ struct SettingsScreen: View {
                 if session.isDemoMode {
                     Section {
                         HStack {
-                            icon("sparkles", OnboardingContent.oceanBlue)
+                            icon("play.circle.fill", OnboardingContent.oceanBlue)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Demo Mode")
                                     .font(.body.weight(.medium))
@@ -111,7 +111,7 @@ struct SettingsScreen: View {
                             dismiss()
                             session.enterDemoMode()
                         } label: {
-                            row("Try Demo Mode", "sparkles", OnboardingContent.oceanBlue)
+                            row("Try Demo Mode", "play.circle.fill", OnboardingContent.oceanBlue)
                         }
                         .tint(.primary)
                     } footer: {
