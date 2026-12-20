@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 import SwiftTerm
 
 #if os(iOS)
@@ -43,44 +44,57 @@ struct TerminalBridge: PlatformViewRepresentable {
     #endif
 
     final class Coordinator: NSObject, TerminalViewDelegate {
+        private struct State: @unchecked Sendable {
+            var socket: URLSessionWebSocketTask?
+            var closed = false
+        }
+
         private weak var terminal: TerminalView?
-        private var socket: URLSessionWebSocketTask?
-        private var closed = false
+        private let state = Mutex(State())
 
         deinit { close() }
 
         func attach(_ terminal: TerminalView, api: API) {
             close()
-            closed = false
             self.terminal = terminal
             let socket = API.session.webSocketTask(with: api.webSocketRequest("system/terminal"))
-            self.socket = socket
+            state.withLock {
+                $0.closed = false
+                $0.socket = socket
+            }
             socket.resume()
-            receive()
+            receive(on: socket)
         }
 
         func close() {
-            closed = true
-            socket?.cancel(with: .goingAway, reason: nil)
-            socket = nil
+            let previous: URLSessionWebSocketTask? = state.withLock {
+                $0.closed = true
+                let s = $0.socket
+                $0.socket = nil
+                return s
+            }
+            previous?.cancel(with: .goingAway, reason: nil)
         }
 
-        private func receive() {
-            socket?.receive { [weak self] result in
-                guard let self, !self.closed else { return }
+        private func receive(on socket: URLSessionWebSocketTask) {
+            socket.receive { [weak self] result in
+                guard let self else { return }
+                let active: Bool = self.state.withLock { !$0.closed && $0.socket === socket }
+                guard active else { return }
                 switch result {
                 case .success(.data(let data)):
                     let bytes = [UInt8](data)
                     DispatchQueue.main.async { self.terminal?.feed(byteArray: bytes[...]) }
-                    self.receive()
+                    self.receive(on: socket)
                 case .success(.string(let text)):
                     let bytes = Array(text.utf8)
                     DispatchQueue.main.async { self.terminal?.feed(byteArray: bytes[...]) }
-                    self.receive()
+                    self.receive(on: socket)
                 case .success:
-                    self.receive()
+                    self.receive(on: socket)
                 case .failure:
-                    guard !self.closed else { return }
+                    let stillActive: Bool = self.state.withLock { !$0.closed && $0.socket === socket }
+                    guard stillActive else { return }
                     DispatchQueue.main.async {
                         self.terminal?.feed(text: "\r\n\u{1b}[31m" + "— Disconnected —" + "\u{1b}[0m\r\n")
                     }
@@ -89,10 +103,12 @@ struct TerminalBridge: PlatformViewRepresentable {
         }
 
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
+            let socket = state.withLock { $0.socket }
             socket?.send(.data(Data(data))) { _ in }
         }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+            let socket = state.withLock { $0.socket }
             socket?.send(.string("{\"resize\":{\"cols\":\(newCols),\"rows\":\(newRows)}}")) { _ in }
         }
 

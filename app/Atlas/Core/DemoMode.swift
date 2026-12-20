@@ -826,9 +826,7 @@ final class DemoStore: @unchecked Sendable {
     func driveDownload(_ file: DriveFile) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("atlas-demo-drive-\(file.hash)", isDirectory: true)
-        let safeName = (file.name as NSString).lastPathComponent
-        let cleanName = safeName.isEmpty || safeName == "." || safeName == ".." ? file.hash : safeName
-        let dest = dir.appendingPathComponent(cleanName)
+        let dest = dir.appendingPathComponent(DriveClient.safeFilename(file.name, fallback: file.hash))
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let body: String = lock.withLock {

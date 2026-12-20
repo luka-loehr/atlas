@@ -215,7 +215,9 @@ struct DriveClient: Sendable {
     static func safeFilename(_ name: String, fallback: String) -> String {
         let last = (name as NSString).lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if last.isEmpty || last == "." || last == ".." { return fallback }
+        if last.isEmpty || last == "." || last == ".." || last.contains("/") || last.contains("\0") {
+            return fallback
+        }
         return last
     }
 
