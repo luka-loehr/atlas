@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, Utc};
 
 use super::parse::Parsed;
-use super::text::{text_pattern, transcript_snippet};
+use super::text::{caption_snippet, query_tag_tokens, text_pattern, transcript_snippet};
 use super::vectors::Hit;
-use super::{Embedding, RELATIVE_Z};
+use super::{Embedding, RELATIVE_Z, SearchSnippets};
 use crate::photos::{COLS, Columns, Item, VISIBLE};
 use crate::{ApiResult, AppState, util};
 
@@ -37,11 +37,12 @@ pub(super) async fn open_search(
     parsed: &Parsed,
     embedding: Embedding,
     debug_scores: &mut Vec<f32>,
-    transcript_snippets: &mut HashMap<String, String>,
+    snippets: &mut SearchSnippets,
 ) -> ApiResult<(Columns, &'static str)> {
     let like = format!("%{}%", util::like_escape(term));
     let query_text = parsed.text.clone().unwrap_or_else(|| term.to_string());
     let text_like = text_pattern(&query_text);
+    let tag_tokens = query_tag_tokens(&query_text);
     let year_range: Option<(DateTime<Utc>, DateTime<Utc>)> = (term.len() == 4
         && term.chars().all(|ch| ch.is_ascii_digit()))
     .then(|| term.parse::<i32>().ok())
@@ -53,7 +54,7 @@ pub(super) async fn open_search(
     });
     let year_start = year_range.map(|(s, _)| s);
     let year_end = year_range.map(|(_, e)| e);
-    // ranked: text in the image or video speech transcript, then filename / year
+    // ranked: text in the image, speech transcript, or VLM scene/document caption, then filename / year
     let rows = c
         .query(
             &format!(
@@ -61,32 +62,53 @@ pub(super) async fn open_search(
                      -- whole names, places and albums are filters (parse.rs);
                      -- a word that only begins one ('car' of Carla) is offered
                      -- as a suggestion above the results, not as its photos
-                     SELECT t.asset_id AS id, 3 AS rank, FALSE AS from_transcript
+                     SELECT t.asset_id AS id, 3 AS rank, FALSE AS from_transcript, FALSE AS from_caption
                      FROM asset_text t WHERE lower(t.text) ~ $2
                    UNION ALL
-                     SELECT tr.asset_id AS id, 3 AS rank, TRUE AS from_transcript
+                     SELECT tr.asset_id AS id, 3 AS rank, TRUE AS from_transcript, FALSE AS from_caption
                      FROM asset_transcripts tr
                      WHERE to_tsvector('simple', tr.text) @@ websearch_to_tsquery('simple', $5)
                         OR tr.text ~* $2
                         OR (char_length($5) >= 5 AND $5 <% tr.text)
                    UNION ALL
-                     SELECT a.id, 4, FALSE FROM assets a
+                     SELECT ac.asset_id AS id, 3 AS rank, FALSE AS from_transcript, TRUE AS from_caption
+                     FROM asset_captions ac
+                     WHERE to_tsvector('simple', asset_captions_fts_text(ac.caption, ac.tags)) @@ websearch_to_tsquery('simple', $5)
+                        OR ac.caption ~* $2
+                        OR (char_length($5) >= 5 AND $5 <% ac.caption)
+                        OR (cardinality($6::text[]) > 0 AND ac.tags @> $6)
+                        OR (char_length($5) > 0 AND ac.tags @> ARRAY[lower($5)]::text[])
+                   UNION ALL
+                     SELECT a.id, 4, FALSE, FALSE FROM assets a
                      WHERE a.orig_name ILIKE $1
                         OR ($3::timestamptz IS NOT NULL AND a.taken_at >= $3 AND a.taken_at < $4)
                  ), best AS (
-                     SELECT id, min(rank) AS rank, bool_or(from_transcript) AS from_transcript
+                     SELECT id,
+                            min(rank) AS rank,
+                            bool_or(from_transcript) AS from_transcript,
+                            bool_or(from_caption) AS from_caption
                      FROM hits GROUP BY id
                  )
                  SELECT {COLS}, best.rank,
-                        CASE WHEN best.from_transcript THEN tr.text ELSE NULL END
+                        CASE WHEN best.from_transcript THEN tr.text ELSE NULL END,
+                        CASE WHEN best.from_caption THEN ac.caption ELSE NULL END,
+                        CASE WHEN best.from_caption THEN ac.tags ELSE NULL END
                  FROM assets
                  JOIN best ON best.id = assets.id
                  LEFT JOIN asset_transcripts tr ON tr.asset_id = assets.id
+                 LEFT JOIN asset_captions ac ON ac.asset_id = assets.id
                  WHERE {VISIBLE}
                  ORDER BY best.rank, assets.taken_at DESC NULLS LAST
                  LIMIT {STRUCTURED_LIMIT}"
             ),
-            &[&like, &text_like, &year_start, &year_end, &query_text],
+            &[
+                &like,
+                &text_like,
+                &year_start,
+                &year_end,
+                &query_text,
+                &tag_tokens,
+            ],
         )
         .await?;
     // Release the DB connection before awaiting the ML HTTP call and vector scan.
@@ -99,7 +121,13 @@ pub(super) async fn open_search(
         if let Some(tr_text) = row.get::<_, Option<String>>(10)
             && let Some(snippet) = transcript_snippet(&tr_text, &query_text)
         {
-            transcript_snippets.insert(item.id.clone(), snippet);
+            snippets.transcript.insert(item.id.clone(), snippet);
+        }
+        if let Some(cap_text) = row.get::<_, Option<String>>(11) {
+            let cap_tags = row.get::<_, Option<Vec<String>>>(12).unwrap_or_default();
+            if let Some(snippet) = caption_snippet(&cap_text, &cap_tags, &query_text) {
+                snippets.caption.insert(item.id.clone(), snippet);
+            }
         }
         seen.insert(item.id.clone());
         assets.push(item);

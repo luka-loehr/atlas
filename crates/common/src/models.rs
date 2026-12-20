@@ -331,6 +331,8 @@ pub struct MediaSearchItem {
     pub ocr_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_snippet: Option<String>,
     pub score: Option<f32>,
     pub urls: MediaUrls,
 }
@@ -374,4 +376,32 @@ pub struct PutTranscriptRequest {
     pub model: String,
     #[serde(default)]
     pub duration_s: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetCaption {
+    pub asset_id: String,
+    pub caption: String,
+    pub scene_type: String,
+    pub tags: Vec<String>,
+    pub entities: serde_json::Value,
+    pub model: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PutCaptionRequest {
+    pub caption: String,
+    #[serde(default)]
+    pub scene_type: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default = "default_entities_object")]
+    pub entities: serde_json::Value,
+    pub model: String,
+}
+
+fn default_entities_object() -> serde_json::Value {
+    serde_json::json!({})
 }

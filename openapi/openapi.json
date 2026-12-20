@@ -186,6 +186,51 @@
         ],
         "type": "object"
       },
+      "AssetCaption": {
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "entities": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "model": {
+            "type": "string"
+          },
+          "scene_type": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "caption",
+          "scene_type",
+          "tags",
+          "entities",
+          "model",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "AssetTranscript": {
         "properties": {
           "asset_id": {
@@ -304,6 +349,12 @@
             "type": "string"
           },
           "camera": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "caption_snippet": {
             "type": [
               "string",
               "null"
@@ -1249,6 +1300,50 @@
           }
         },
         "summary": "Detailed EXIF, people, place, OCR text, and album info for one asset",
+        "tags": [
+          "Photos"
+        ]
+      }
+    },
+    "/v1/assets/{id}/caption": {
+      "get": {
+        "operationId": "getAssetCaption",
+        "responses": {
+          "200": {
+            "description": "AssetCaption JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Get stored VLM scene/document caption, scene type, tags, and entities for an asset",
+        "tags": [
+          "Photos"
+        ]
+      },
+      "put": {
+        "operationId": "putAssetCaption",
+        "responses": {
+          "200": {
+            "description": "Upserted AssetCaption JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Upsert VLM scene/document caption, scene type, tags, entities, and model for an asset",
         "tags": [
           "Photos"
         ]

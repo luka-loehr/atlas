@@ -1,11 +1,13 @@
 //! Single assets: detail, media, upload, state changes.
 
+mod caption;
 mod info;
 mod media;
 mod state;
 mod transcript;
 mod upload;
 
+pub use caption::{get_caption, put_caption};
 pub use info::info;
 pub use media::{original, thumb, tile, video};
 pub use state::{

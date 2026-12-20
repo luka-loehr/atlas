@@ -732,6 +732,7 @@ async fn h_media_search(
             people: vec![],
             ocr_text: None,
             transcript_snippet: None,
+            caption_snippet: None,
             score: Some(0.94),
             urls: MediaUrls {
                 original: "/v1/assets/aaa/original".into(),
