@@ -13,6 +13,7 @@
 //!   ml.rs        the query embeddings, from atlas-ml
 //!   vectors.rs   every asset vector, scanned exactly
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -155,10 +156,28 @@ pub async fn search(
     )?;
 
     let mut scores: Vec<f32> = Vec::new();
+    let mut transcript_snippets: HashMap<String, String> = HashMap::new();
     let (mut assets, semantic) = if parsed.has_filters() {
-        filtered::filtered(&app, c, &parsed, embedding, &mut scores).await?
+        filtered::filtered(
+            &app,
+            c,
+            &parsed,
+            embedding,
+            &mut scores,
+            &mut transcript_snippets,
+        )
+        .await?
     } else {
-        open::open_search(&app, c, &term, &parsed, embedding, &mut scores).await?
+        open::open_search(
+            &app,
+            c,
+            &term,
+            &parsed,
+            embedding,
+            &mut scores,
+            &mut transcript_snippets,
+        )
+        .await?
     };
     // relevance decides what is found; it is shown in time, newest first,
     // like the library itself
@@ -167,7 +186,7 @@ pub async fn search(
         scores = order.iter().map(|&i| scores[i]).collect();
     }
 
-    Ok(Json(json!({
+    let mut payload = json!({
         "assets": assets,
         "people": people_rows.iter().map(person_json).collect::<Vec<_>>(),
         "places": place_rows.iter().map(place_json).collect::<Vec<_>>(),
@@ -178,7 +197,12 @@ pub async fn search(
         "semantic": semantic,
         "understood": understood(&parsed),
         "scores": if query.debug { json!(scores) } else { Value::Null },
-    })))
+    });
+    if !transcript_snippets.is_empty() {
+        payload["transcript_snippets"] = json!(transcript_snippets);
+    }
+
+    Ok(Json(payload))
 }
 
 /// How the search was read, part by part, for the apps to show as tokens.

@@ -180,7 +180,7 @@ pub fn frames_at(path: &Path, seconds: &[f64], hdr: bool) -> Result<Vec<RgbImage
 
 /// At most this many ffmpeg frame readers run at once in the whole process,
 /// however many clips are being read: one seek into a 4K HDR clip can take
-/// >1 GB, so keeping this at 2 prevents cgroup MemoryHigh reclaim stalls and
+/// over 1 GB, so keeping this at 2 prevents cgroup MemoryHigh reclaim stalls and
 /// swap bursts on shared homelab hosts.
 const MAX_READERS: usize = 2;
 

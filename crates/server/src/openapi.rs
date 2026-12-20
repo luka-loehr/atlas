@@ -61,6 +61,7 @@ pub const REGISTERED_OPERATIONS: &[(&str, &[&str])] = &[
     ("/v1/assets/restore", &["post"]),
     ("/v1/assets/delete", &["post"]),
     ("/v1/assets/{id}", &["get"]),
+    ("/v1/assets/{id}/transcript", &["get", "put"]),
     ("/v1/assets/{id}/rotate", &["post"]),
     ("/v1/assets/{id}/thumb/{size}", &["get"]),
     ("/v1/assets/{id}/tile", &["get"]),
@@ -282,6 +283,10 @@ pub fn spec() -> Value {
             "/v1/assets/restore": { "post": op("Photos", "restoreAssets", "Restore assets from trash/archive/locked", "Updated count") },
             "/v1/assets/delete": { "post": op("Photos", "deleteAssets", "Permanently purge assets and derived files", "Deleted count") },
             "/v1/assets/{id}": { "get": op("Photos", "getAssetInfo", "Detailed EXIF, people, place, OCR text, and album info for one asset", "Asset info") },
+            "/v1/assets/{id}/transcript": {
+                "get": op("Photos", "getAssetTranscript", "Get stored video speech transcript and timestamped segments for an asset", "AssetTranscript JSON"),
+                "put": op("Photos", "putAssetTranscript", "Upsert video speech transcript, language, timestamped segments, model, and duration for an asset", "Upserted AssetTranscript JSON")
+            },
             "/v1/assets/{id}/rotate": { "post": op("Photos", "rotateAsset", "Rotate a photo by 90, 180, or 270 degrees clockwise and regenerate thumbnails", "Rotated dimensions") },
             "/v1/assets/{id}/thumb/{size}": { "get": op("Photos", "getAssetThumb", "Immutable WebP thumbnail (`512` or `2048`)", "WebP image") },
             "/v1/assets/{id}/tile": { "get": op("Photos", "getAssetTile", "Square JPEG grid tile", "JPEG image") },
@@ -492,8 +497,32 @@ pub fn spec() -> Value {
                         "place": { "type": ["string", "null"] },
                         "people": { "type": "array", "items": { "type": "object" } },
                         "ocr_text": { "type": ["string", "null"] },
+                        "transcript_snippet": { "type": ["string", "null"] },
                         "score": { "type": ["number", "null"] },
                         "urls": { "type": "object" }
+                    }
+                },
+                "TranscriptSegment": {
+                    "type": "object",
+                    "required": ["start_s", "end_s", "text"],
+                    "properties": {
+                        "start_s": { "type": "number" },
+                        "end_s": { "type": "number" },
+                        "text": { "type": "string" }
+                    }
+                },
+                "AssetTranscript": {
+                    "type": "object",
+                    "required": ["asset_id", "language", "text", "segments", "model", "created_at", "updated_at"],
+                    "properties": {
+                        "asset_id": { "type": "string" },
+                        "language": { "type": "string" },
+                        "text": { "type": "string" },
+                        "segments": { "type": "array", "items": { "$ref": "#/components/schemas/TranscriptSegment" } },
+                        "model": { "type": "string" },
+                        "duration_s": { "type": ["number", "null"] },
+                        "created_at": { "type": "string", "format": "date-time" },
+                        "updated_at": { "type": "string", "format": "date-time" }
                     }
                 }
             }

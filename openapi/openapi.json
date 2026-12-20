@@ -186,6 +186,52 @@
         ],
         "type": "object"
       },
+      "AssetTranscript": {
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "language": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/TranscriptSegment"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "language",
+          "text",
+          "segments",
+          "model",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "BucketInfo": {
         "properties": {
           "created_at": {
@@ -328,6 +374,12 @@
               "null"
             ]
           },
+          "transcript_snippet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "urls": {
             "type": "object"
           },
@@ -412,6 +464,25 @@
           "metadata",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "TranscriptSegment": {
+        "properties": {
+          "end_s": {
+            "type": "number"
+          },
+          "start_s": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_s",
+          "end_s",
+          "text"
         ],
         "type": "object"
       }
@@ -1270,6 +1341,50 @@
           }
         },
         "summary": "Square JPEG grid tile",
+        "tags": [
+          "Photos"
+        ]
+      }
+    },
+    "/v1/assets/{id}/transcript": {
+      "get": {
+        "operationId": "getAssetTranscript",
+        "responses": {
+          "200": {
+            "description": "AssetTranscript JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Get stored video speech transcript and timestamped segments for an asset",
+        "tags": [
+          "Photos"
+        ]
+      },
+      "put": {
+        "operationId": "putAssetTranscript",
+        "responses": {
+          "200": {
+            "description": "Upserted AssetTranscript JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Upsert video speech transcript, language, timestamped segments, model, and duration for an asset",
         "tags": [
           "Photos"
         ]
