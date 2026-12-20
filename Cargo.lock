@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-cli"
-version = "0.6.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "atlas-common",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-common"
-version = "0.6.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-core"
-version = "0.6.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "atlas-common",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-ml"
-version = "0.6.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "atlas-core",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-server"
-version = "0.6.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "atlas-common",

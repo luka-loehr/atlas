@@ -1,6 +1,6 @@
 # Overview
 
-> **Status: v0.7.0 / v0.8.0 (in development on `main`, last tagged `v0.6.3`), beta.**
+> **Status: v0.7.0 / v0.8.0 (in development on `main`, last tagged `v0.8.0`), beta.**
 > This is a self-hosted homelab platform, published as-is. Everything in the
 > repo runs daily on dedicated hardware, and interfaces may evolve between
 > releases.

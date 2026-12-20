@@ -2,7 +2,7 @@
 
 All notable changes to Atlas are documented in this file.
 
-## [Unreleased] (v0.7.0 / v0.8.0)
+## [0.8.0] - 2026-12-21
 
 ### Added
 - **Video Speech Transcription** (`db/migrations/0020_asset_transcripts.sql`, `crates/server/src/photos/assets/transcript.rs`): local CUDA ASR pipeline support for **NVIDIA Parakeet TDT 0.6B v3**, storing multilingual spoken transcripts and timestamped segments in `asset_transcripts` with PostgreSQL `simple` FTS (`asset_transcripts_fts_idx`) and `pg_trgm` trigram (`asset_transcripts_trgm_idx`) indexes; exposed via `GET`/`PUT /v1/assets/{id}/transcript` and integrated into `/v1/search` and `/v1/media/search` with matched `transcript_snippets`.
