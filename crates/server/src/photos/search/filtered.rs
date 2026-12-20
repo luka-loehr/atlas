@@ -15,6 +15,7 @@ use crate::{ApiResult, AppState};
 const FILTERED_TEXT_Z: f32 = 2.1;
 /// ... and when none does, the closest few are shown.
 const FILTERED_TEXT_FALLBACK: usize = 24;
+const GRAPH_LIMIT: usize = 200;
 
 /// What the search names, as people, places, albums and times, all of which
 /// must hold; the text that is left ranks within them.
@@ -95,7 +96,26 @@ pub(super) async fn filtered(
         .iter()
         .map(|p| p.as_ref() as &(dyn ToSql + Sync))
         .collect();
-    let rows = c.query(&sql, &refs).await?;
+
+    // Run graph query (mentions, shared life events, event text matches) alongside the primary query.
+    let graph_query_text = parsed
+        .text
+        .as_deref()
+        .or_else(|| parsed.places.first().map(|(name, _)| name.as_str()))
+        .unwrap_or("");
+    let (rows_res, graph_res) = tokio::join!(
+        c.query(&sql, &refs),
+        crate::graph::asset_ids_for_graph_query(&app.pool, graph_query_text, &people, GRAPH_LIMIT),
+    );
+    let rows = rows_res?;
+    let graph_hits = match graph_res {
+        Ok(hits) => hits,
+        Err(e) => {
+            tracing::warn!("graph search query failed: {e:#}");
+            Vec::new()
+        }
+    };
+
     let mut items: Vec<(Item, f32)> = rows
         .iter()
         .map(|r| {
@@ -105,6 +125,74 @@ pub(super) async fn filtered(
             )
         })
         .collect();
+
+    let mut graph_scores: HashMap<String, f32> = HashMap::with_capacity(graph_hits.len());
+    let mut existing_ids: HashSet<String> = items.iter().map(|(i, _)| i.id.clone()).collect();
+    let mut extra_graph_ids: Vec<(String, f32)> = Vec::new();
+    for hit in graph_hits {
+        graph_scores.insert(hit.asset_id.clone(), hit.score);
+        // Surface mentions (OCR/speech), shared multi-person events, and text-matched life events
+        // that were not already in the strict face/place filter set.
+        if matches!(
+            hit.reason.as_str(),
+            "mentions" | "shared_event" | "life_event"
+        ) && existing_ids.insert(hit.asset_id.clone())
+        {
+            extra_graph_ids.push((hit.asset_id, hit.score));
+        }
+    }
+
+    if !extra_graph_ids.is_empty() {
+        let mut g_conds: Vec<String> = vec![VISIBLE.to_string(), "assets.id = ANY($1)".to_string()];
+        let extra_ids_only: Vec<String> =
+            extra_graph_ids.iter().map(|(id, _)| id.clone()).collect();
+        let mut g_params: Vec<Box<dyn ToSql + Sync + Send>> = vec![Box::new(extra_ids_only)];
+        let g_param = |value: Box<dyn ToSql + Sync + Send>,
+                       params: &mut Vec<Box<dyn ToSql + Sync + Send>>| {
+            params.push(value);
+            format!("${}", params.len())
+        };
+        for (id, _) in &parsed.albums {
+            let p = g_param(Box::new(*id), &mut g_params);
+            g_conds.push(format!(
+                "EXISTS (SELECT 1 FROM album_assets aa WHERE aa.asset_id = assets.id AND aa.album_id = {p})"
+            ));
+        }
+        match &parsed.when {
+            Some(When::Range { from, to, .. }) => {
+                let (f, t) = (
+                    g_param(Box::new(*from), &mut g_params),
+                    g_param(Box::new(*to), &mut g_params),
+                );
+                g_conds.push(format!("{local}::date >= {f} AND {local}::date < {t}"));
+            }
+            Some(When::Months { months, .. }) => {
+                let months: Vec<i32> = months.iter().map(|m| *m as i32).collect();
+                let p = g_param(Box::new(months), &mut g_params);
+                g_conds.push(format!("extract(month FROM {local})::int = ANY({p})"));
+            }
+            None => {}
+        }
+        if parsed.videos {
+            g_conds.push("assets.type = 'video'".into());
+        }
+        let g_sql = format!("SELECT {COLS} FROM assets WHERE {}", g_conds.join(" AND "));
+        let g_refs: Vec<&(dyn ToSql + Sync)> = g_params
+            .iter()
+            .map(|p| p.as_ref() as &(dyn ToSql + Sync))
+            .collect();
+        let extra_rows = c.query(&g_sql, &g_refs).await?;
+        let mut extra_by_id: HashMap<String, Item> = extra_rows
+            .iter()
+            .map(|r| Item::from_row(r, app.cfg.tz))
+            .map(|i| (i.id.clone(), i))
+            .collect();
+        for (id, score) in extra_graph_ids {
+            if let Some(item) = extra_by_id.remove(&id) {
+                items.push((item, score * 0.5));
+            }
+        }
+    }
 
     let mut semantic = "skipped";
     if let (Some(text), Some(embedding)) = (&parsed.text, embedding) {
@@ -182,16 +270,32 @@ pub(super) async fn filtered(
                 HashMap::new()
             }
         };
-        let z = |id: &str| scores.get(id).copied().unwrap_or(f32::MIN);
+        let z = |id: &str| {
+            let base = scores.get(id).copied().unwrap_or(f32::MIN);
+            let boost = graph_scores.get(id).copied().unwrap_or(0.0);
+            if base == f32::MIN {
+                if boost >= 0.80 {
+                    FILTERED_TEXT_Z + boost
+                } else {
+                    f32::MIN
+                }
+            } else {
+                base + boost * 1.5
+            }
+        };
+        let is_graph_match = |id: &str| graph_scores.get(id).copied().unwrap_or(0.0) >= 0.80;
         let best = items.iter().map(|(i, _)| z(&i.id)).fold(f32::MIN, f32::max);
         let bar = FILTERED_TEXT_Z.max(best * RELATIVE_Z);
         let matching = items
             .iter()
-            .filter(|(i, _)| reads.contains(&i.id) || z(&i.id) >= bar)
+            .filter(|(i, _)| reads.contains(&i.id) || is_graph_match(&i.id) || z(&i.id) >= bar)
             .count();
         items.sort_by(|a, b| {
             let (ra, rb) = (reads.contains(&a.0.id), reads.contains(&b.0.id));
-            rb.cmp(&ra).then(z(&b.0.id).total_cmp(&z(&a.0.id)))
+            let (ga, gb) = (is_graph_match(&a.0.id), is_graph_match(&b.0.id));
+            rb.cmp(&ra)
+                .then(gb.cmp(&ga))
+                .then(z(&b.0.id).total_cmp(&z(&a.0.id)))
         });
         // what matches; when nothing does, the closest few
         items.truncate(if matching > 0 {
@@ -212,13 +316,20 @@ pub(super) async fn filtered(
             .map(|(i, _)| {
                 if reads.contains(&i.id) {
                     99.0
+                } else if let Some(&gs) = graph_scores.get(&i.id).filter(|&&s| s >= 0.80) {
+                    50.0 + gs * 10.0
                 } else {
                     z(&i.id)
                 }
             })
             .collect();
     } else if !people.is_empty() {
-        // the people asked for, the clearest photos of them first
+        // the people asked for, the clearest photos of them first, boosted by graph affinity/mentions
+        for (item, score) in &mut items {
+            if let Some(&gs) = graph_scores.get(&item.id) {
+                *score += gs * 0.5;
+            }
+        }
         items.sort_by(|a, b| b.1.total_cmp(&a.1));
         *debug_scores = items.iter().map(|(_, p)| *p).collect();
     }

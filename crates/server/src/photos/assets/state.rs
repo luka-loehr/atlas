@@ -160,7 +160,7 @@ async fn purge(app: &App, ids: &[String]) -> ApiResult<u64> {
 
     let tx = c.transaction().await?;
     for statement in [
-        "DELETE FROM edges WHERE src_type = 'asset' AND src_id = ANY($1)",
+        "DELETE FROM edges WHERE (src_type = 'asset' AND src_id = ANY($1)) OR (dst_type = 'asset' AND dst_id = ANY($1))",
         "DELETE FROM embeddings WHERE owner_type = 'asset' AND owner_id = ANY($1)",
         "DELETE FROM ingest_jobs WHERE owner_type = 'asset' AND owner_id = ANY($1)",
     ] {
@@ -187,6 +187,7 @@ async fn purge(app: &App, ids: &[String]) -> ApiResult<u64> {
         for derived in [
             app.cfg.thumb_path(&id, 512),
             app.cfg.thumb_path(&id, 2048),
+            app.cfg.tile_path(&id),
             app.cfg.preview_path(&id),
         ] {
             let _ = tokio::fs::remove_file(derived).await;

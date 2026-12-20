@@ -79,114 +79,140 @@ pub async fn asset_ids_for_graph_query(
     let sql_limit = limit.min(500) as i64;
     let mut scores: HashMap<String, (f32, &'static str)> = HashMap::new();
 
-    if !person_ids.is_empty() {
-        let person_id_strings: Vec<String> = person_ids.iter().map(i64::to_string).collect();
+    let has_people = !person_ids.is_empty();
+    let has_multi_people = person_ids.len() >= 2;
+    let has_text = trimmed.chars().count() >= 2;
 
-        // 1. Assets mentioning any of the queried people (OCR / transcript).
-        let mention_rows = c
-            .query(
-                &format!(
-                    "SELECT e.src_id, COALESCE(e.confidence, 1.0)::real
-                     FROM edges e
-                     JOIN assets ON assets.id = e.src_id
-                     WHERE e.rel = $1
-                       AND e.src_type = 'asset'
-                       AND e.dst_type = 'person'
-                       AND e.dst_id = ANY($2)
-                       AND {VISIBLE}
-                     ORDER BY COALESCE(e.confidence, 1.0) DESC, assets.taken_at DESC NULLS LAST
-                     LIMIT $3"
-                ),
-                &[&REL_MENTIONS, &person_id_strings, &sql_limit],
-            )
-            .await?;
-        for row in mention_rows {
-            let asset_id: String = row.get(0);
-            let conf: f32 = row.get(1);
-            merge_graph_hit(
-                &mut scores,
-                asset_id,
-                0.95 * conf.clamp(0.5, 1.0),
-                "mentions",
-            );
-        }
+    let person_id_strings: Vec<String> = if has_people {
+        person_ids.iter().map(i64::to_string).collect()
+    } else {
+        Vec::new()
+    };
+    let like = if has_text {
+        format!("%{}%", util::like_escape(trimmed))
+    } else {
+        String::new()
+    };
 
-        // 2. If 2+ people are queried, boost assets in life events containing all of them.
-        if person_ids.len() >= 2 {
-            let shared_event_rows = c
-                .query(
-                    &format!(
-                        "SELECT e.src_id
-                         FROM life_events le
-                         JOIN edges e
-                           ON e.rel = $1
-                          AND e.src_type = 'asset'
-                          AND e.dst_type = 'event'
-                          AND e.dst_id = le.id
-                         JOIN assets ON assets.id = e.src_id
-                         WHERE le.people_ids @> $2
-                           AND {VISIBLE}
-                         ORDER BY le.start_at DESC, assets.taken_at DESC NULLS LAST
-                         LIMIT $3"
-                    ),
-                    &[&REL_IN_EVENT, &person_ids, &sql_limit],
-                )
-                .await?;
-            for row in shared_event_rows {
-                merge_graph_hit(&mut scores, row.get(0), 0.90, "shared_event");
-            }
-        }
+    let mention_sql = format!(
+        "SELECT e.src_id, COALESCE(e.confidence, 1.0)::real
+         FROM edges e
+         JOIN assets ON assets.id = e.src_id
+         WHERE e.rel = $1
+           AND e.src_type = 'asset'
+           AND e.dst_type = 'person'
+           AND e.dst_id = ANY($2)
+           AND {VISIBLE}
+         ORDER BY COALESCE(e.confidence, 1.0) DESC, assets.taken_at DESC NULLS LAST
+         LIMIT $3"
+    );
+    let shared_event_sql = format!(
+        "SELECT e.src_id
+         FROM life_events le
+         JOIN edges e
+           ON e.rel = $1
+          AND e.src_type = 'asset'
+          AND e.dst_type = 'event'
+          AND e.dst_id = le.id
+         JOIN assets ON assets.id = e.src_id
+         WHERE le.people_ids @> $2
+           AND {VISIBLE}
+         ORDER BY le.start_at DESC, assets.taken_at DESC NULLS LAST
+         LIMIT $3"
+    );
+    let person_event_sql = format!(
+        "SELECT e.src_id
+         FROM life_events le
+         JOIN edges e
+           ON e.rel = $1
+          AND e.src_type = 'asset'
+          AND e.dst_type = 'event'
+          AND e.dst_id = le.id
+         JOIN assets ON assets.id = e.src_id
+         WHERE le.people_ids && $2
+           AND {VISIBLE}
+         ORDER BY le.start_at DESC, assets.taken_at DESC NULLS LAST
+         LIMIT $3"
+    );
+    let event_text_sql = format!(
+        "SELECT e.src_id
+         FROM life_events le
+         JOIN edges e
+           ON e.rel = $1
+          AND e.src_type = 'asset'
+          AND e.dst_type = 'event'
+          AND e.dst_id = le.id
+         JOIN assets ON assets.id = e.src_id
+         WHERE (le.title ILIKE $2 ESCAPE '\\' OR le.summary ILIKE $2 ESCAPE '\\')
+           AND {VISIBLE}
+         ORDER BY le.start_at DESC, assets.taken_at DESC NULLS LAST
+         LIMIT $3"
+    );
 
-        // 3. Assets in life events involving any of the queried people.
-        let person_event_rows = c
-            .query(
-                &format!(
-                    "SELECT e.src_id
-                     FROM life_events le
-                     JOIN edges e
-                       ON e.rel = $1
-                      AND e.src_type = 'asset'
-                      AND e.dst_type = 'event'
-                      AND e.dst_id = le.id
-                     JOIN assets ON assets.id = e.src_id
-                     WHERE le.people_ids && $2
-                       AND {VISIBLE}
-                     ORDER BY le.start_at DESC, assets.taken_at DESC NULLS LAST
-                     LIMIT $3"
-                ),
-                &[&REL_IN_EVENT, &person_ids, &sql_limit],
-            )
-            .await?;
-        for row in person_event_rows {
-            merge_graph_hit(&mut scores, row.get(0), 0.55, "person_event");
+    let mention_fut = async {
+        if !has_people {
+            return Ok(Vec::new());
         }
+        c.query(
+            &mention_sql,
+            &[&REL_MENTIONS, &person_id_strings, &sql_limit],
+        )
+        .await
+    };
+    let shared_event_fut = async {
+        if !has_multi_people {
+            return Ok(Vec::new());
+        }
+        c.query(&shared_event_sql, &[&REL_IN_EVENT, &person_ids, &sql_limit])
+            .await
+    };
+    let person_event_fut = async {
+        if !has_people {
+            return Ok(Vec::new());
+        }
+        c.query(&person_event_sql, &[&REL_IN_EVENT, &person_ids, &sql_limit])
+            .await
+    };
+    let event_text_fut = async {
+        if !has_text {
+            return Ok(Vec::new());
+        }
+        c.query(&event_text_sql, &[&REL_IN_EVENT, &like, &sql_limit])
+            .await
+    };
+
+    let (mention_rows, shared_event_rows, person_event_rows, event_text_rows) = tokio::try_join!(
+        mention_fut,
+        shared_event_fut,
+        person_event_fut,
+        event_text_fut
+    )?;
+
+    // 1. Assets mentioning any of the queried people (OCR / transcript).
+    for row in mention_rows {
+        let asset_id: String = row.get(0);
+        let conf: f32 = row.get(1);
+        merge_graph_hit(
+            &mut scores,
+            asset_id,
+            0.95 * conf.clamp(0.5, 1.0),
+            "mentions",
+        );
+    }
+
+    // 2. If 2+ people are queried, boost assets in life events containing all of them.
+    for row in shared_event_rows {
+        merge_graph_hit(&mut scores, row.get(0), 0.90, "shared_event");
+    }
+
+    // 3. Assets in life events involving any of the queried people.
+    for row in person_event_rows {
+        merge_graph_hit(&mut scores, row.get(0), 0.55, "person_event");
     }
 
     // 4. Life events whose title or summary matches the query text.
-    if trimmed.chars().count() >= 2 {
-        let like = format!("%{}%", util::like_escape(trimmed));
-        let event_text_rows = c
-            .query(
-                &format!(
-                    "SELECT e.src_id
-                     FROM life_events le
-                     JOIN edges e
-                       ON e.rel = $1
-                      AND e.src_type = 'asset'
-                      AND e.dst_type = 'event'
-                      AND e.dst_id = le.id
-                     JOIN assets ON assets.id = e.src_id
-                     WHERE (le.title ILIKE $2 ESCAPE '\\' OR le.summary ILIKE $2 ESCAPE '\\')
-                       AND {VISIBLE}
-                     ORDER BY le.start_at DESC, assets.taken_at DESC NULLS LAST
-                     LIMIT $3"
-                ),
-                &[&REL_IN_EVENT, &like, &sql_limit],
-            )
-            .await?;
-        for row in event_text_rows {
-            merge_graph_hit(&mut scores, row.get(0), 0.85, "life_event");
-        }
+    for row in event_text_rows {
+        merge_graph_hit(&mut scores, row.get(0), 0.85, "life_event");
     }
 
     let mut hits: Vec<GraphAssetHit> = scores

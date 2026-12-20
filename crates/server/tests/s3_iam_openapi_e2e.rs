@@ -426,7 +426,7 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
     assert_eq!(create_b.status(), StatusCode::OK);
 
     // 5b. S3 PutObject with custom `x-amz-meta-doc-kind`
-    let payload = b"Antrag auf Familienversicherung 2026 - Luka";
+    let payload = b"Antrag auf Familienversicherung 2026 - Sample";
     let payload_sha = sha256_hex(payload);
     let path = "/s3/projects/forms/Familienversicherung.pdf";
     let (auth, amz_date, sha) = sign_request_headers(

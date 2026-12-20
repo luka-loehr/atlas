@@ -415,8 +415,12 @@ pub fn enforce_v1_route_policy(
         || rel.starts_with("/accounts")
         || rel.starts_with("/keys")
         || rel.starts_with("/share")
+        || rel == "/graph/rebuild"
     {
         return principal.require_owner_or_admin();
+    }
+    if rel.starts_with("/graph") {
+        return principal.require_bucket("media", "read");
     }
     // Bucket routes perform their own fine-grained bucket + scope checks in handlers,
     // but we still enforce base read/write/delete scope at the perimeter.
@@ -443,7 +447,7 @@ pub fn enforce_v1_route_policy(
         || rel.starts_with("/media/search")
         || rel.starts_with("/media/similar")
     {
-        return principal.require_scope("media:search");
+        return principal.require_bucket("media", "media:search");
     }
     // Remaining /v1 photo/library/people/albums/assets routes map to bucket `media`
     let needed = match *method {
@@ -555,8 +559,63 @@ mod tests {
         assert!(enforce_v1_route_policy(&p, &Method::GET, "/v1/system/terminal").is_err());
         assert!(enforce_v1_route_policy(&p, &Method::GET, "/v1/keys").is_err());
         assert!(enforce_v1_route_policy(&p, &Method::GET, "/v1/drive/recent").is_err());
+        assert!(enforce_v1_route_policy(&p, &Method::GET, "/v1/graph/stats").is_err());
+        assert!(enforce_v1_route_policy(&p, &Method::POST, "/v1/graph/rebuild").is_err());
+        assert!(enforce_v1_route_policy(&p, &Method::GET, "/v1/photos/ask").is_err());
+        assert!(enforce_v1_route_policy(&p, &Method::PUT, "/v1/assets/abc/transcript").is_err());
+        assert!(enforce_v1_route_policy(&p, &Method::PUT, "/v1/assets/abc/caption").is_err());
         assert!(p.require_bucket("shared", "write").is_ok());
         assert!(p.require_bucket("media", "read").is_err());
         assert!(p.require_bucket("shared", "delete").is_err());
+    }
+
+    #[test]
+    fn graph_rebuild_requires_owner_or_admin_and_media_keys_respect_scopes() {
+        let media_writer = Principal {
+            account_id: "acct_worker".into(),
+            role: AccountRole::Service,
+            key_id: Some("key_2".into()),
+            access_key_id: Some("ATLK456".into()),
+            scopes: vec!["read".into(), "write".into(), "media:search".into()],
+            buckets: vec!["media".into()],
+            quota_bytes: None,
+            is_master: false,
+        };
+        assert!(enforce_v1_route_policy(&media_writer, &Method::GET, "/v1/graph/stats").is_ok());
+        assert!(enforce_v1_route_policy(&media_writer, &Method::GET, "/v1/graph/events").is_ok());
+        assert!(enforce_v1_route_policy(&media_writer, &Method::GET, "/v1/graph/person/1").is_ok());
+        assert!(
+            enforce_v1_route_policy(&media_writer, &Method::POST, "/v1/graph/rebuild").is_err()
+        );
+        assert!(enforce_v1_route_policy(&media_writer, &Method::GET, "/v1/photos/ask").is_ok());
+        assert!(enforce_v1_route_policy(&media_writer, &Method::POST, "/v1/photos/ask").is_ok());
+        assert!(
+            enforce_v1_route_policy(&media_writer, &Method::GET, "/v1/assets/abc/transcript")
+                .is_ok()
+        );
+        assert!(
+            enforce_v1_route_policy(&media_writer, &Method::PUT, "/v1/assets/abc/transcript")
+                .is_ok()
+        );
+        assert!(
+            enforce_v1_route_policy(&media_writer, &Method::GET, "/v1/assets/abc/caption").is_ok()
+        );
+        assert!(
+            enforce_v1_route_policy(&media_writer, &Method::PUT, "/v1/assets/abc/caption").is_ok()
+        );
+        assert!(enforce_v1_route_policy(&media_writer, &Method::GET, "/v1/search").is_ok());
+
+        // A key with media:search scope restricted to another bucket cannot search media.
+        let other_bucket_searcher = Principal {
+            buckets: vec!["shared".into()],
+            ..media_writer.clone()
+        };
+        assert!(
+            enforce_v1_route_policy(&other_bucket_searcher, &Method::GET, "/v1/search").is_err()
+        );
+        assert!(
+            enforce_v1_route_policy(&other_bucket_searcher, &Method::GET, "/v1/media/search")
+                .is_err()
+        );
     }
 }

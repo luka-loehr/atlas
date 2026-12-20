@@ -82,7 +82,7 @@ pub(super) async fn blob(
     let ascii: String = name
         .chars()
         .map(|ch| {
-            if ch.is_ascii() && ch != '"' && ch != '\\' {
+            if (ch.is_ascii_graphic() || ch == ' ') && ch != '"' && ch != '\\' {
                 ch
             } else {
                 '_'

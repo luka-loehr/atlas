@@ -218,9 +218,13 @@ pub async fn activity(State(app): State<AppState>) -> Json<Value> {
     let mut boots = vec![0u32; ACTIVITY_DAYS as usize];
     let mut commits = vec![0u32; ACTIVITY_DAYS as usize];
 
-    let boot_list: Value =
-        serde_json::from_str(&output("journalctl", &["--list-boots", "-o", "json"]).await)
-            .unwrap_or(Value::Null);
+    let repo = app.cfg.repo_dir.to_string_lossy().into_owned();
+    let git_args = ["-C", &repo, "log", "--since=160 days ago", "--format=%ct"];
+    let (boot_raw, log) = tokio::join!(
+        output("journalctl", &["--list-boots", "-o", "json"]),
+        output("git", &git_args),
+    );
+    let boot_list: Value = serde_json::from_str(&boot_raw).unwrap_or(Value::Null);
     for boot in boot_list.as_array().into_iter().flatten() {
         let micros = |key: &str| {
             boot[key]
@@ -252,12 +256,6 @@ pub async fn activity(State(app): State<AppState>) -> Json<Value> {
         }
     }
 
-    let repo = app.cfg.repo_dir.to_string_lossy().into_owned();
-    let log = output(
-        "git",
-        &["-C", &repo, "log", "--since=160 days ago", "--format=%ct"],
-    )
-    .await;
     for stamp in log.lines().filter_map(|l| l.trim().parse::<i64>().ok()) {
         if let Some(i) = Local
             .timestamp_opt(stamp, 0)

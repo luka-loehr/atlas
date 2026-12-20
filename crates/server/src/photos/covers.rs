@@ -94,6 +94,8 @@ async fn pick(app: &App) -> anyhow::Result<Value> {
             &[],
         )
         .await?;
+    // Release DB connection before awaiting ML HTTP calls and vector scans.
+    drop(c);
     let candidates: Vec<Candidate> = rows
         .iter()
         .map(|r| {
@@ -128,9 +130,11 @@ async fn pick(app: &App) -> anyhow::Result<Value> {
         app.ml.embed_text(BAD)
     )?;
     let vectors = &app.ml.vectors;
-    let travel = vectors.scores(&app.pool, travel, ids.clone()).await?;
-    let moment = vectors.scores(&app.pool, moment, ids.clone()).await?;
-    let bad = vectors.scores(&app.pool, bad, ids).await?;
+    let (travel, moment, bad) = tokio::try_join!(
+        vectors.scores(&app.pool, travel, ids.clone()),
+        vectors.scores(&app.pool, moment, ids.clone()),
+        vectors.scores(&app.pool, bad, ids),
+    )?;
 
     let score = |c: &Candidate, good: &HashMap<String, f32>| -> Option<f32> {
         let g = *good.get(&c.id)?;

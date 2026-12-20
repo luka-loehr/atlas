@@ -19,11 +19,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::VISIBLE;
+use super::search::lexicon::cached as cached_lexicon;
+use super::search::parse::{Lexicon, Person};
 use crate::graph::{REL_IN_EVENT, REL_MENTIONS, REL_NEAR_DUPLICATE};
-use crate::{ApiResult, App, AppState, util};
+use crate::{ApiError, ApiResult, App, AppState, util};
 
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
+const MAX_QUERY_CHARS: usize = 512;
 const MAX_SIGNAL_ROWS: i64 = 200;
 const MAX_RELATED_PEOPLE: i64 = 10;
 const MAX_RELATED_EVENTS: i64 = 8;
@@ -118,34 +121,6 @@ pub async fn ask_post(
 // ---------------------------------------------------------------------------
 // Lexicon & Natural-Language Question Parsing
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub(crate) struct LexiconPerson {
-    pub id: i64,
-    pub name: String,
-    pub kind: String,
-    pub photos: i64,
-    pub me: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct LexiconPlace {
-    pub name: String,
-    pub places: Vec<i64>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct LexiconAlbum {
-    pub id: i64,
-    pub title: String,
-}
-
-#[derive(Debug, Default, Clone)]
-pub(crate) struct AskLexicon {
-    pub people: Vec<LexiconPerson>,
-    pub places: Vec<LexiconPlace>,
-    pub albums: Vec<LexiconAlbum>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AskWhen {
@@ -306,71 +281,6 @@ const MONTHS: [(&[&str], u32); 12] = [
     (&["october", "oktober", "oct", "okt"], 10),
     (&["november", "nov"], 11),
     (&["december", "dezember", "dec", "dez"], 12),
-];
-
-const COUNTRIES: &[(&str, &[&str])] = &[
-    ("AT", &["österreich", "austria"]),
-    ("AU", &["australien", "australia"]),
-    ("BE", &["belgien", "belgium"]),
-    ("BG", &["bulgarien", "bulgaria"]),
-    ("BR", &["brasilien", "brazil"]),
-    ("CA", &["kanada", "canada"]),
-    ("CH", &["schweiz", "switzerland"]),
-    ("CN", &["china"]),
-    ("CY", &["zypern", "cyprus"]),
-    ("CZ", &["tschechien", "czechia", "czech republic"]),
-    ("DE", &["deutschland", "germany"]),
-    ("DK", &["dänemark", "denmark"]),
-    ("EG", &["ägypten", "egypt"]),
-    ("ES", &["spanien", "spain"]),
-    ("FI", &["finnland", "finland"]),
-    ("FR", &["frankreich", "france"]),
-    (
-        "GB",
-        &[
-            "großbritannien",
-            "england",
-            "vereinigtes königreich",
-            "united kingdom",
-            "uk",
-            "schottland",
-            "scotland",
-        ],
-    ),
-    ("GR", &["griechenland", "greece"]),
-    ("HR", &["kroatien", "croatia"]),
-    ("HU", &["ungarn", "hungary"]),
-    ("IE", &["irland", "ireland"]),
-    ("IN", &["indien", "india"]),
-    ("IS", &["island", "iceland"]),
-    ("IT", &["italien", "italy"]),
-    ("JP", &["japan"]),
-    ("LI", &["liechtenstein"]),
-    ("LU", &["luxemburg", "luxembourg"]),
-    ("MA", &["marokko", "morocco"]),
-    ("MT", &["malta"]),
-    ("MX", &["mexiko", "mexico"]),
-    ("NL", &["niederlande", "holland", "netherlands"]),
-    ("NO", &["norwegen", "norway"]),
-    ("PL", &["polen", "poland"]),
-    ("PT", &["portugal"]),
-    ("RO", &["rumänien", "romania"]),
-    ("RS", &["serbien", "serbia"]),
-    ("SE", &["schweden", "sweden"]),
-    ("SI", &["slowenien", "slovenia"]),
-    ("SK", &["slowakei", "slovakia"]),
-    ("TH", &["thailand"]),
-    ("TR", &["türkei", "turkey", "türkiye"]),
-    (
-        "US",
-        &[
-            "usa",
-            "vereinigte staaten",
-            "united states",
-            "amerika",
-            "america",
-        ],
-    ),
 ];
 
 pub(crate) fn fold(text: &str) -> String {
@@ -610,8 +520,8 @@ fn is_common_album_span(span: &[String]) -> bool {
 fn find_person<'a>(
     span: &[String],
     names: &[(Vec<String>, usize)],
-    lexicon: &'a AskLexicon,
-) -> Option<&'a LexiconPerson> {
+    lexicon: &'a Lexicon,
+) -> Option<&'a Person> {
     if let Some(p) = names
         .iter()
         .filter(|(w, _)| span_eq(w, span))
@@ -644,8 +554,8 @@ fn find_person<'a>(
 fn find_person_partial<'a>(
     token: &str,
     names: &[(Vec<String>, usize)],
-    lexicon: &'a AskLexicon,
-) -> Option<&'a LexiconPerson> {
+    lexicon: &'a Lexicon,
+) -> Option<&'a Person> {
     let t_chars = token.chars().count();
     if let Some(p) = names
         .iter()
@@ -680,11 +590,7 @@ fn find_person_partial<'a>(
 
 /// Parses a natural-language question into structured entities (people, places,
 /// albums, dates, media type), question intent, and residual free-text terms.
-pub(crate) fn parse_question(
-    query: &str,
-    lexicon: &AskLexicon,
-    today: NaiveDate,
-) -> ParsedQuestion {
+pub(crate) fn parse_question(query: &str, lexicon: &Lexicon, today: NaiveDate) -> ParsedQuestion {
     let raw_tokens = raw_words(query);
     let tokens: Vec<String> = raw_tokens.iter().map(|t| fold(t)).collect();
     let mut parsed = ParsedQuestion {
@@ -698,6 +604,20 @@ pub(crate) fn parse_question(
         .iter()
         .enumerate()
         .map(|(i, p)| (folded_words(&p.name), i))
+        .filter(|(w, _)| !w.is_empty())
+        .collect();
+    let place_words: Vec<(Vec<String>, usize)> = lexicon
+        .places
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (folded_words(&p.name), i))
+        .filter(|(w, _)| !w.is_empty())
+        .collect();
+    let album_words: Vec<(Vec<String>, usize)> = lexicon
+        .albums
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (folded_words(&a.title), i))
         .filter(|(w, _)| !w.is_empty())
         .collect();
 
@@ -716,21 +636,18 @@ pub(crate) fn parse_question(
                         .people
                         .push((person.id, person.name.clone(), person.kind.clone()));
                 }
-            } else if let Some(place) = lexicon
-                .places
-                .iter()
-                .find(|p| span_eq(&folded_words(&p.name), span))
-            {
+            } else if let Some((_, pi)) = place_words.iter().find(|(w, _)| span_eq(w, span)) {
+                let place = &lexicon.places[*pi];
                 if !parsed.places.iter().any(|(name, _)| *name == place.name) {
                     parsed
                         .places
                         .push((place.name.clone(), place.places.clone()));
                 }
-            } else if let Some(album) = lexicon
-                .albums
+            } else if let Some((_, ai)) = album_words
                 .iter()
-                .find(|a| span_eq(&folded_words(&a.title), span) && !is_common_album_span(span))
+                .find(|(w, _)| span_eq(w, span) && !is_common_album_span(span))
             {
+                let album = &lexicon.albums[*ai];
                 if !parsed.albums.iter().any(|(id, _)| *id == album.id) {
                     parsed.albums.push((album.id, album.title.clone()));
                 }
@@ -812,93 +729,6 @@ pub(crate) fn parse_question(
         parsed.text = Some(remaining.join(" "));
     }
     parsed
-}
-
-async fn load_lexicon(c: &deadpool_postgres::Object) -> ApiResult<AskLexicon> {
-    let (people_rows, place_rows, album_rows) = tokio::try_join!(
-        c.query(
-            "SELECT p.id, p.display_name, p.kind, p.face_count, coalesce(p.is_me, false)
-               FROM persons p
-              WHERE p.merged_into IS NULL AND NOT p.hidden AND p.display_name IS NOT NULL",
-            &[],
-        ),
-        c.query("SELECT id, name, admin1, cc FROM places", &[]),
-        c.query("SELECT id, title FROM albums", &[]),
-    )?;
-
-    let people = people_rows
-        .iter()
-        .map(|r| LexiconPerson {
-            id: r.get(0),
-            name: r.get(1),
-            kind: r.get(2),
-            photos: i64::from(r.get::<_, i32>(3)),
-            me: r.get(4),
-        })
-        .collect();
-
-    let mut by_name: HashMap<String, (String, Vec<i64>)> = HashMap::new();
-    let mut add_place = |name: &str, id: i64| {
-        let key = fold(name);
-        if key.trim().is_empty() {
-            return;
-        }
-        by_name
-            .entry(key)
-            .or_insert_with(|| (name.to_string(), Vec::new()))
-            .1
-            .push(id);
-    };
-    for r in &place_rows {
-        let id: i64 = r.get(0);
-        if let Some(name) = r.get::<_, Option<String>>(1) {
-            add_place(&name, id);
-        }
-        if let Some(region) = r.get::<_, Option<String>>(2) {
-            add_place(&region, id);
-        }
-        if let Some(cc) = r.get::<_, Option<String>>(3)
-            && let Some((_, names)) = COUNTRIES.iter().find(|(code, _)| *code == cc)
-        {
-            for name in *names {
-                add_place(&capitalized(name), id);
-            }
-        }
-    }
-    let places = by_name
-        .into_values()
-        .map(|(name, mut ids)| {
-            ids.sort_unstable();
-            ids.dedup();
-            LexiconPlace { name, places: ids }
-        })
-        .collect();
-
-    let albums = album_rows
-        .iter()
-        .map(|r| LexiconAlbum {
-            id: r.get(0),
-            title: r.get(1),
-        })
-        .collect();
-
-    Ok(AskLexicon {
-        people,
-        places,
-        albums,
-    })
-}
-
-fn capitalized(name: &str) -> String {
-    name.split(' ')
-        .map(|w| {
-            let mut c = w.chars();
-            c.next()
-                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 // ---------------------------------------------------------------------------
@@ -1237,13 +1067,9 @@ pub(crate) fn synthesize_answer(
         String::new()
     };
 
-    let intro = match parsed.intent {
-        QuestionIntent::Count => {
-            format!("Found {total_matches} matching {media_noun}{breakdown}{date_clause}.")
-        }
-        _ => format!("Found {total_matches} matching {media_noun}{breakdown}{date_clause}."),
-    };
-    parts.push(intro);
+    parts.push(format!(
+        "Found {total_matches} matching {media_noun}{breakdown}{date_clause}."
+    ));
 
     // 2. Top places (ordered by frequency across hydrated citations)
     let mut place_counts: HashMap<&str, usize> = HashMap::new();
@@ -1316,34 +1142,6 @@ pub(crate) fn synthesize_answer(
 // Parallel Postgres Multi-Hop Query Execution
 // ---------------------------------------------------------------------------
 
-async fn detect_captions_column(c: &deadpool_postgres::Object) -> ApiResult<Option<&'static str>> {
-    let exists: bool = c
-        .query_one(
-            "SELECT to_regclass('public.asset_captions') IS NOT NULL",
-            &[],
-        )
-        .await?
-        .get(0);
-    if !exists {
-        return Ok(None);
-    }
-    let rows = c
-        .query(
-            "SELECT column_name
-               FROM information_schema.columns
-              WHERE table_schema = 'public' AND table_name = 'asset_captions'",
-            &[],
-        )
-        .await?;
-    let cols: HashSet<String> = rows.into_iter().map(|r| r.get(0)).collect();
-    for candidate in ["caption", "text", "summary", "description"] {
-        if cols.contains(candidate) {
-            return Ok(Some(candidate));
-        }
-    }
-    Ok(None)
-}
-
 pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiResult<AskResponse> {
     let query = raw_query.trim().to_string();
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
@@ -1358,9 +1156,12 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
             related_events: vec![],
         });
     }
+    if query.chars().count() > MAX_QUERY_CHARS {
+        return Err(ApiError::BadRequest("query is too long"));
+    }
 
+    let lexicon = cached_lexicon(&app.pool).await?;
     let c = app.pool.get().await?;
-    let (lexicon, captions_col) = tokio::try_join!(load_lexicon(&c), detect_captions_column(&c))?;
 
     let today = Utc::now().with_timezone(&app.cfg.tz).date_naive();
     let parsed = parse_question(&query, &lexicon, today);
@@ -1625,20 +1426,17 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
         .await
     };
 
-    // Signal 9: optional asset_captions (only when table exists)
+    // Signal 9: VLM captions & tags (uses GIN FTS + trigram indexes from migration 0022)
     let captions_fut = async {
-        let Some(col) = captions_col else {
-            return Ok::<Vec<tokio_postgres::Row>, tokio_postgres::Error>(vec![]);
-        };
         if !has_text {
             return Ok::<Vec<tokio_postgres::Row>, tokio_postgres::Error>(vec![]);
         }
         let sql = format!(
-            "SELECT ac.asset_id, ac.{col}
+            "SELECT ac.asset_id, ac.caption
                FROM asset_captions ac
                JOIN assets ON assets.id = ac.asset_id
-              WHERE (to_tsvector('simple', ac.{col}) @@ plainto_tsquery('simple', $1)
-                     OR ac.{col} ILIKE $2 ESCAPE '\\')
+              WHERE (to_tsvector('simple', asset_captions_fts_text(ac.caption, ac.tags)) @@ plainto_tsquery('simple', $1)
+                     OR ac.caption ILIKE $2 ESCAPE '\\')
                 AND {VISIBLE}
                 AND ($3::text IS NULL OR assets.type = $3)
               ORDER BY assets.taken_at DESC NULLS LAST
@@ -2093,15 +1891,16 @@ mod tests {
     use chrono::TimeZone;
     use serde_json::json;
 
-    fn sample_lexicon() -> AskLexicon {
-        let p = |id, name: &str, kind: &str, photos, me| LexiconPerson {
+    fn sample_lexicon() -> Lexicon {
+        use super::super::search::parse::{Album, PlaceName};
+        let p = |id, name: &str, kind: &str, photos, me| Person {
             id,
             name: name.into(),
             kind: kind.into(),
             photos,
             me,
         };
-        AskLexicon {
+        Lexicon {
             people: vec![
                 p(1, "Alex Weber", "person", 3000, true),
                 p(2, "Sam Klein", "person", 450, false),
@@ -2109,24 +1908,24 @@ mod tests {
                 p(4, "Rex", "dog", 180, false),
             ],
             places: vec![
-                LexiconPlace {
+                PlaceName {
                     name: "Spain".into(),
                     places: vec![10, 11],
                 },
-                LexiconPlace {
+                PlaceName {
                     name: "Spanien".into(),
                     places: vec![10, 11],
                 },
-                LexiconPlace {
+                PlaceName {
                     name: "Port Vela".into(),
                     places: vec![11],
                 },
-                LexiconPlace {
+                PlaceName {
                     name: "Lyon".into(),
                     places: vec![20],
                 },
             ],
-            albums: vec![LexiconAlbum {
+            albums: vec![Album {
                 id: 7,
                 title: "Canyon Rafting".into(),
             }],

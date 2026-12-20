@@ -27,6 +27,7 @@ const CONFIDENT_MARGIN: f32 = 0.6;
 const CONFIDENT_COUNT: usize = 10;
 const SEMANTIC_LIMIT: usize = 300;
 const STRUCTURED_LIMIT: i64 = 2000;
+const GRAPH_LIMIT: usize = 200;
 
 /// A search naming nothing the library knows by name: its words against
 /// names, filenames and the text in images, then what the photos look like.
@@ -55,67 +56,80 @@ pub(super) async fn open_search(
     let year_start = year_range.map(|(s, _)| s);
     let year_end = year_range.map(|(_, e)| e);
     // ranked: text in the image, speech transcript, or VLM scene/document caption, then filename / year
-    let rows = c
-        .query(
-            &format!(
-                "WITH hits AS (
-                     -- whole names, places and albums are filters (parse.rs);
-                     -- a word that only begins one ('car' of Carla) is offered
-                     -- as a suggestion above the results, not as its photos
-                     SELECT t.asset_id AS id, 3 AS rank, FALSE AS from_transcript, FALSE AS from_caption
-                     FROM asset_text t WHERE lower(t.text) ~ $2
-                   UNION ALL
-                     SELECT tr.asset_id AS id, 3 AS rank, TRUE AS from_transcript, FALSE AS from_caption
-                     FROM asset_transcripts tr
-                     WHERE to_tsvector('simple', tr.text) @@ websearch_to_tsquery('simple', $5)
-                        OR tr.text ~* $2
-                        OR (char_length($5) >= 5 AND $5 <% tr.text)
-                   UNION ALL
-                     SELECT ac.asset_id AS id, 3 AS rank, FALSE AS from_transcript, TRUE AS from_caption
-                     FROM asset_captions ac
-                     WHERE to_tsvector('simple', asset_captions_fts_text(ac.caption, ac.tags)) @@ websearch_to_tsquery('simple', $5)
-                        OR ac.caption ~* $2
-                        OR (char_length($5) >= 5 AND $5 <% ac.caption)
-                        OR (cardinality($6::text[]) > 0 AND ac.tags @> $6)
-                        OR (char_length($5) > 0 AND ac.tags @> ARRAY[lower($5)]::text[])
-                   UNION ALL
-                     SELECT a.id, 4, FALSE, FALSE FROM assets a
-                     WHERE a.orig_name ILIKE $1
-                        OR ($3::timestamptz IS NOT NULL AND a.taken_at >= $3 AND a.taken_at < $4)
-                 ), best AS (
-                     SELECT id,
-                            min(rank) AS rank,
-                            bool_or(from_transcript) AS from_transcript,
-                            bool_or(from_caption) AS from_caption
-                     FROM hits GROUP BY id
-                 )
-                 SELECT {COLS}, best.rank,
-                        CASE WHEN best.from_transcript THEN tr.text ELSE NULL END,
-                        CASE WHEN best.from_caption THEN ac.caption ELSE NULL END,
-                        CASE WHEN best.from_caption THEN ac.tags ELSE NULL END
-                 FROM assets
-                 JOIN best ON best.id = assets.id
-                 LEFT JOIN asset_transcripts tr ON tr.asset_id = assets.id
-                 LEFT JOIN asset_captions ac ON ac.asset_id = assets.id
-                 WHERE {VISIBLE}
-                 ORDER BY best.rank, assets.taken_at DESC NULLS LAST
-                 LIMIT {STRUCTURED_LIMIT}"
-            ),
-            &[
-                &like,
-                &text_like,
-                &year_start,
-                &year_end,
-                &query_text,
-                &tag_tokens,
-            ],
-        )
-        .await?;
+    let structured_sql = format!(
+        "WITH hits AS (
+             -- whole names, places and albums are filters (parse.rs);
+             -- a word that only begins one ('car' of Carla) is offered
+             -- as a suggestion above the results, not as its photos
+             SELECT t.asset_id AS id, 3 AS rank, FALSE AS from_transcript, FALSE AS from_caption
+             FROM asset_text t WHERE lower(t.text) ~ $2
+           UNION ALL
+             SELECT tr.asset_id AS id, 3 AS rank, TRUE AS from_transcript, FALSE AS from_caption
+             FROM asset_transcripts tr
+             WHERE to_tsvector('simple', tr.text) @@ websearch_to_tsquery('simple', $5)
+                OR tr.text ~* $2
+                OR (char_length($5) >= 5 AND $5 <% tr.text)
+           UNION ALL
+             SELECT ac.asset_id AS id, 3 AS rank, FALSE AS from_transcript, TRUE AS from_caption
+             FROM asset_captions ac
+             WHERE to_tsvector('simple', asset_captions_fts_text(ac.caption, ac.tags)) @@ websearch_to_tsquery('simple', $5)
+                OR ac.caption ~* $2
+                OR (char_length($5) >= 5 AND $5 <% ac.caption)
+                OR (cardinality($6::text[]) > 0 AND ac.tags @> $6)
+                OR (char_length($5) > 0 AND ac.tags @> ARRAY[lower($5)]::text[])
+           UNION ALL
+             SELECT a.id, 4, FALSE, FALSE FROM assets a
+             WHERE a.orig_name ILIKE $1
+                OR ($3::timestamptz IS NOT NULL AND a.taken_at >= $3 AND a.taken_at < $4)
+         ), best AS (
+             SELECT id,
+                    min(rank) AS rank,
+                    bool_or(from_transcript) AS from_transcript,
+                    bool_or(from_caption) AS from_caption
+             FROM hits GROUP BY id
+         )
+         SELECT {COLS}, best.rank,
+                CASE WHEN best.from_transcript THEN tr.text ELSE NULL END,
+                CASE WHEN best.from_caption THEN ac.caption ELSE NULL END,
+                CASE WHEN best.from_caption THEN ac.tags ELSE NULL END
+         FROM assets
+         JOIN best ON best.id = assets.id
+         LEFT JOIN asset_transcripts tr ON tr.asset_id = assets.id
+         LEFT JOIN asset_captions ac ON ac.asset_id = assets.id
+         WHERE {VISIBLE}
+         ORDER BY best.rank, assets.taken_at DESC NULLS LAST
+         LIMIT {STRUCTURED_LIMIT}"
+    );
+    let graph_fut = async {
+        if year_range.is_some() {
+            Ok(Vec::new())
+        } else {
+            crate::graph::asset_ids_for_graph_query(&app.pool, &query_text, &[], GRAPH_LIMIT).await
+        }
+    };
+    let structured_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
+        &like,
+        &text_like,
+        &year_start,
+        &year_end,
+        &query_text,
+        &tag_tokens,
+    ];
+    let structured_fut = c.query(&structured_sql, structured_params);
+    let (rows_res, graph_res) = tokio::join!(structured_fut, graph_fut);
+    let rows = rows_res?;
+    let graph_hits = match graph_res {
+        Ok(hits) => hits,
+        Err(e) => {
+            tracing::warn!("graph search query failed: {e:#}");
+            Vec::new()
+        }
+    };
     // Release the DB connection before awaiting the ML HTTP call and vector scan.
     drop(c);
 
     let mut assets = Columns::default();
-    let mut seen = HashSet::with_capacity(rows.len());
+    let mut seen = HashSet::with_capacity(rows.len() + graph_hits.len());
     for row in &rows {
         let item = Item::from_row(row, app.cfg.tz);
         if let Some(tr_text) = row.get::<_, Option<String>>(10)
@@ -134,8 +148,17 @@ pub(super) async fn open_search(
         debug_scores.push(99.0);
     }
 
+    // Graph hits (life events matching the query text) not already in structured results.
+    let mut graph_wanted: Vec<(String, f32)> = Vec::new();
+    for hit in graph_hits {
+        if seen.insert(hit.asset_id.clone()) {
+            graph_wanted.push((hit.asset_id, 50.0 + hit.score * 10.0));
+        }
+    }
+
     // a query that names a year outright is answered by those; what the photos
     // look like only adds noise behind hundreds of exact matches
+    let mut semantic_wanted: Vec<(String, f32)> = Vec::new();
     let semantic = match embedding {
         None => "skipped",
         Some(embedding) if year_range.is_some() => {
@@ -163,33 +186,9 @@ pub(super) async fn open_search(
                         .find(|(kind, _)| *kind == h.chance_tail)
                         .map_or(f32::MAX, |(_, z)| z * RELATIVE_Z)
                 };
-                let wanted: Vec<&String> = hits
-                    .iter()
-                    .filter(|h| {
-                        confident && h.z >= h.chance_tail && h.z >= bar(h) && !seen.contains(&h.id)
-                    })
-                    .map(|h| &h.id)
-                    .collect();
-                if !wanted.is_empty() {
-                    let ids: Vec<&str> = wanted.iter().map(|id| id.as_str()).collect();
-                    let c = app.pool.get().await?;
-                    let found = c
-                        .query(
-                            &format!("SELECT {COLS} FROM assets WHERE id = ANY($1) AND {VISIBLE}"),
-                            &[&ids],
-                        )
-                        .await?;
-                    let mut by_id: HashMap<String, Item> = found
-                        .iter()
-                        .map(|r| Item::from_row(r, app.cfg.tz))
-                        .map(|i| (i.id.clone(), i))
-                        .collect();
-                    let z: HashMap<&String, f32> = hits.iter().map(|h| (&h.id, h.z)).collect();
-                    for id in wanted {
-                        if let Some(item) = by_id.remove(id) {
-                            assets.push(item);
-                            debug_scores.push(z.get(id).copied().unwrap_or(0.0));
-                        }
+                for h in &hits {
+                    if confident && h.z >= h.chance_tail && h.z >= bar(h) && !seen.contains(&h.id) {
+                        semantic_wanted.push((h.id.clone(), h.z));
                     }
                 }
                 "ok"
@@ -201,6 +200,32 @@ pub(super) async fn open_search(
             Err(_) => "unavailable",
         },
     };
+
+    if !graph_wanted.is_empty() || !semantic_wanted.is_empty() {
+        let ids: Vec<&str> = graph_wanted
+            .iter()
+            .chain(semantic_wanted.iter())
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let c = app.pool.get().await?;
+        let found = c
+            .query(
+                &format!("SELECT {COLS} FROM assets WHERE id = ANY($1) AND {VISIBLE}"),
+                &[&ids],
+            )
+            .await?;
+        let mut by_id: HashMap<String, Item> = found
+            .iter()
+            .map(|r| Item::from_row(r, app.cfg.tz))
+            .map(|i| (i.id.clone(), i))
+            .collect();
+        for (id, score) in graph_wanted.into_iter().chain(semantic_wanted) {
+            if let Some(item) = by_id.remove(&id) {
+                assets.push(item);
+                debug_scores.push(score);
+            }
+        }
+    }
     Ok((assets, semantic))
 }
 

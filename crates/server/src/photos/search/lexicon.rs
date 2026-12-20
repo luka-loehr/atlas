@@ -32,7 +32,7 @@ pub(crate) async fn invalidate() {
 
 /// The lexicon, cached for [`LEXICON_TTL`] so repeated searches avoid
 /// reloading every person, place and album from Postgres.
-pub(super) async fn cached(pool: &deadpool_postgres::Pool) -> ApiResult<Arc<Lexicon>> {
+pub(crate) async fn cached(pool: &deadpool_postgres::Pool) -> ApiResult<Arc<Lexicon>> {
     let epoch = CACHE_GEN.load(Ordering::Acquire);
     {
         let guard = cache().read().await;

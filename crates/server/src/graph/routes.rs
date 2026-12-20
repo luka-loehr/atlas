@@ -77,13 +77,10 @@ pub async fn list_events(
     let (limit, offset) = clamp_pagination(q.limit, q.offset);
     let c = app.pool.get().await?;
 
-    let total: i64 = c
-        .query_one("SELECT COUNT(*)::bigint FROM life_events", &[])
-        .await?
-        .get(0);
-
-    let rows = c
-        .query(
+    let list_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&limit, &offset];
+    let (total_row, rows) = tokio::try_join!(
+        c.query_one("SELECT COUNT(*)::bigint FROM life_events", &[]),
+        c.query(
             "SELECT le.id,
                     le.title,
                     le.start_at,
@@ -101,9 +98,10 @@ pub async fn list_events(
              LEFT JOIN places p ON p.id::text = le.place_id
              ORDER BY le.start_at DESC, le.id ASC
              LIMIT $1 OFFSET $2",
-            &[&limit, &offset],
-        )
-        .await?;
+            list_params,
+        ),
+    )?;
+    let total: i64 = total_row.get(0);
 
     let mut all_people_ids: HashSet<i64> = HashSet::new();
     for row in &rows {
@@ -182,9 +180,48 @@ pub async fn person_graph(
         kind: person_row.get(3),
     };
 
-    // 1. Top co_appears_with connections from person_connections.
-    let conn_rows = c
-        .query(
+    let place_sql = format!(
+        "SELECT p.id, p.name, p.admin1, p.cc, COUNT(DISTINCT assets.id)::bigint AS photos
+         FROM faces f
+         JOIN assets ON assets.id = f.asset_id
+         JOIN edges e
+           ON e.src_type = 'asset'
+          AND e.src_id = assets.id
+          AND e.rel = 'taken_at'
+          AND e.dst_type = 'place'
+         JOIN places p ON p.id::text = e.dst_id
+         WHERE f.person_id = $1 AND {VISIBLE}
+         GROUP BY p.id
+         ORDER BY photos DESC, p.name ASC NULLS LAST
+         LIMIT $2"
+    );
+    let mention_sql = format!(
+        "SELECT assets.id,
+                assets.taken_at,
+                COALESCE(e.confidence, 1.0)::real,
+                e.props
+         FROM edges e
+         JOIN assets ON assets.id = e.src_id
+         WHERE e.rel = $1
+           AND e.src_type = 'asset'
+           AND e.dst_type = 'person'
+           AND e.dst_id = $2
+           AND {VISIBLE}
+         ORDER BY assets.taken_at DESC NULLS LAST, assets.id ASC
+         LIMIT $3"
+    );
+    let person_id_text = id.to_string();
+    let conn_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&id, &PERSON_CONNECTIONS_LIMIT];
+    let place_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&id, &PERSON_PLACES_LIMIT];
+    let event_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&id, &PERSON_EVENTS_LIMIT];
+    let mention_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&REL_MENTIONS, &person_id_text, &PERSON_MENTIONS_LIMIT];
+
+    // Run all 4 independent graph queries concurrently over the connection.
+    let (conn_rows, place_rows, event_rows, mention_rows) = tokio::try_join!(
+        // 1. Top co_appears_with connections from person_connections.
+        c.query(
             "SELECT other.id,
                     other.display_name,
                     other.cover_face_id,
@@ -209,9 +246,32 @@ pub async fn person_graph(
              JOIN persons other ON other.id = pc.other_id AND other.merged_into IS NULL
              ORDER BY pc.score DESC, pc.shared_assets DESC, other.id ASC
              LIMIT $2",
-            &[&id, &PERSON_CONNECTIONS_LIMIT],
-        )
-        .await?;
+            conn_params,
+        ),
+        // 2. Top places where this person appears.
+        c.query(&place_sql, place_params),
+        // 3. Life events involving this person.
+        c.query(
+            "SELECT le.id,
+                    le.title,
+                    le.start_at,
+                    le.end_at,
+                    le.place_id,
+                    p.name AS place_name,
+                    le.cover_asset_id,
+                    le.asset_count,
+                    le.people_ids,
+                    le.summary
+             FROM life_events le
+             LEFT JOIN places p ON p.id::text = le.place_id
+             WHERE $1 = ANY(le.people_ids)
+             ORDER BY le.start_at DESC, le.id ASC
+             LIMIT $2",
+            event_params,
+        ),
+        // 4. Visible assets mentioning this person (OCR / transcript).
+        c.query(&mention_sql, mention_params),
+    )?;
 
     let connections: Vec<Value> = conn_rows
         .into_iter()
@@ -233,28 +293,6 @@ pub async fn person_graph(
         })
         .collect();
 
-    // 2. Top places where this person appears.
-    let place_rows = c
-        .query(
-            &format!(
-                "SELECT p.id, p.name, p.admin1, p.cc, COUNT(DISTINCT assets.id)::bigint AS photos
-                 FROM faces f
-                 JOIN assets ON assets.id = f.asset_id
-                 JOIN edges e
-                   ON e.src_type = 'asset'
-                  AND e.src_id = assets.id
-                  AND e.rel = 'taken_at'
-                  AND e.dst_type = 'place'
-                 JOIN places p ON p.id::text = e.dst_id
-                 WHERE f.person_id = $1 AND {VISIBLE}
-                 GROUP BY p.id
-                 ORDER BY photos DESC, p.name ASC NULLS LAST
-                 LIMIT $2"
-            ),
-            &[&id, &PERSON_PLACES_LIMIT],
-        )
-        .await?;
-
     let top_places: Vec<Value> = place_rows
         .into_iter()
         .map(|r| {
@@ -267,28 +305,6 @@ pub async fn person_graph(
             })
         })
         .collect();
-
-    // 3. Life events involving this person.
-    let event_rows = c
-        .query(
-            "SELECT le.id,
-                    le.title,
-                    le.start_at,
-                    le.end_at,
-                    le.place_id,
-                    p.name AS place_name,
-                    le.cover_asset_id,
-                    le.asset_count,
-                    le.people_ids,
-                    le.summary
-             FROM life_events le
-             LEFT JOIN places p ON p.id::text = le.place_id
-             WHERE $1 = ANY(le.people_ids)
-             ORDER BY le.start_at DESC, le.id ASC
-             LIMIT $2",
-            &[&id, &PERSON_EVENTS_LIMIT],
-        )
-        .await?;
 
     let events: Vec<Value> = event_rows
         .into_iter()
@@ -307,29 +323,6 @@ pub async fn person_graph(
             })
         })
         .collect();
-
-    // 4. Visible assets mentioning this person (OCR / transcript).
-    let person_id_text = id.to_string();
-    let mention_rows = c
-        .query(
-            &format!(
-                "SELECT assets.id,
-                        assets.taken_at,
-                        COALESCE(e.confidence, 1.0)::real,
-                        e.props
-                 FROM edges e
-                 JOIN assets ON assets.id = e.src_id
-                 WHERE e.rel = $1
-                   AND e.src_type = 'asset'
-                   AND e.dst_type = 'person'
-                   AND e.dst_id = $2
-                   AND {VISIBLE}
-                 ORDER BY assets.taken_at DESC NULLS LAST, assets.id ASC
-                 LIMIT $3"
-            ),
-            &[&REL_MENTIONS, &person_id_text, &PERSON_MENTIONS_LIMIT],
-        )
-        .await?;
 
     let mentions: Vec<Value> = mention_rows
         .into_iter()
