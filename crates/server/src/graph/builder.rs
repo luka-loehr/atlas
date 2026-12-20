@@ -665,12 +665,14 @@ pub fn find_near_duplicates(assets: &[EmbedAssetInput]) -> Vec<NearDuplicatePair
 /// Fetches current graph statistics from Postgres.
 pub async fn fetch_stats(pool: &Pool) -> Result<GraphStats> {
     let c = pool.get().await?;
-    let edge_rows = c
-        .query(
+    let (edge_rows, events_row, conns_row) = tokio::try_join!(
+        c.query(
             "SELECT rel, COUNT(*)::bigint FROM edges GROUP BY rel ORDER BY rel",
             &[],
-        )
-        .await?;
+        ),
+        c.query_one("SELECT COUNT(*)::bigint FROM life_events", &[]),
+        c.query_one("SELECT COUNT(*)::bigint FROM person_connections", &[]),
+    )?;
     let mut edges_by_rel = BTreeMap::new();
     let mut total_edges = 0i64;
     for row in edge_rows {
@@ -680,14 +682,8 @@ pub async fn fetch_stats(pool: &Pool) -> Result<GraphStats> {
         edges_by_rel.insert(rel, count);
     }
 
-    let total_life_events: i64 = c
-        .query_one("SELECT COUNT(*)::bigint FROM life_events", &[])
-        .await?
-        .get(0);
-    let total_person_connections: i64 = c
-        .query_one("SELECT COUNT(*)::bigint FROM person_connections", &[])
-        .await?
-        .get(0);
+    let total_life_events: i64 = events_row.get(0);
+    let total_person_connections: i64 = conns_row.get(0);
 
     Ok(GraphStats {
         edges_by_rel,

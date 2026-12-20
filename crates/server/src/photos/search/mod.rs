@@ -28,10 +28,10 @@ use crate::{ApiResult, AppState, util};
 
 mod dates;
 mod filtered;
-mod lexicon;
+pub(crate) mod lexicon;
 mod ml;
 mod open;
-mod parse;
+pub(crate) mod parse;
 mod text;
 pub mod vectors;
 
@@ -83,6 +83,9 @@ pub async fn search(
             "assets": Columns::default(), "people": [], "places": [], "albums": [], "semantic": "skipped",
             "understood": [],
         })));
+    }
+    if term.chars().count() > 512 {
+        return Err(crate::ApiError::BadRequest("query is too long"));
     }
     let lexicon = lexicon::cached(&app.pool).await?;
     let today = chrono::Utc::now().with_timezone(&app.cfg.tz).date_naive();

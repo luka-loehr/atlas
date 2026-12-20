@@ -186,6 +186,172 @@
         ],
         "type": "object"
       },
+      "AskCitation": {
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "media_type": {
+            "enum": [
+              "photo",
+              "video"
+            ],
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "score": {
+            "type": "number"
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taken_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asset_id",
+          "media_type",
+          "people",
+          "reasons",
+          "score"
+        ],
+        "type": "object"
+      },
+      "AskRelatedEvent": {
+        "properties": {
+          "asset_count": {
+            "type": "integer"
+          },
+          "cover_asset_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "start_at",
+          "end_at",
+          "asset_count",
+          "people",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "AskRelatedPerson": {
+        "properties": {
+          "first_seen": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_seen": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number"
+          },
+          "shared_assets": {
+            "type": "integer"
+          },
+          "shared_events": {
+            "type": "integer"
+          },
+          "top_places": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "shared_assets",
+          "shared_events",
+          "top_places",
+          "score"
+        ],
+        "type": "object"
+      },
       "AssetCaption": {
         "properties": {
           "asset_id": {
@@ -340,6 +506,47 @@
           "key",
           "secret_access_key",
           "bearer_token"
+        ],
+        "type": "object"
+      },
+      "GraphRebuildReport": {
+        "properties": {
+          "elapsed_ms": {
+            "type": "integer"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/GraphStats"
+          }
+        },
+        "required": [
+          "stats",
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
+      "GraphStats": {
+        "properties": {
+          "edges_by_rel": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "total_edges": {
+            "type": "integer"
+          },
+          "total_life_events": {
+            "type": "integer"
+          },
+          "total_person_connections": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "edges_by_rel",
+          "total_edges",
+          "total_life_events",
+          "total_person_connections"
         ],
         "type": "object"
       },
@@ -515,6 +722,46 @@
           "metadata",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "PhotosAskResponse": {
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/AskCitation"
+            },
+            "type": "array"
+          },
+          "query": {
+            "type": "string"
+          },
+          "related_events": {
+            "items": {
+              "$ref": "#/components/schemas/AskRelatedEvent"
+            },
+            "type": "array"
+          },
+          "related_people": {
+            "items": {
+              "$ref": "#/components/schemas/AskRelatedPerson"
+            },
+            "type": "array"
+          },
+          "total_matches": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query",
+          "answer",
+          "total_matches",
+          "citations",
+          "related_people",
+          "related_events"
         ],
         "type": "object"
       },
@@ -2274,6 +2521,98 @@
         ]
       }
     },
+    "/v1/graph/events": {
+      "get": {
+        "operationId": "listGraphEvents",
+        "responses": {
+          "200": {
+            "description": "Paginated life events JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Paginated list of clustered life events with cover asset, people, place, and summary",
+        "tags": [
+          "Graph"
+        ]
+      }
+    },
+    "/v1/graph/person/{id}": {
+      "get": {
+        "operationId": "getPersonGraph",
+        "responses": {
+          "200": {
+            "description": "Person graph JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Return co-appearing connections, top places, life events, and OCR/speech mentions for a person",
+        "tags": [
+          "Graph"
+        ]
+      }
+    },
+    "/v1/graph/rebuild": {
+      "post": {
+        "operationId": "rebuildGraph",
+        "responses": {
+          "200": {
+            "description": "GraphRebuildReport JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Trigger a full idempotent rebuild of life events, person connections, mentions, and near-duplicate edges (Owner/Admin only)",
+        "tags": [
+          "Graph"
+        ]
+      }
+    },
+    "/v1/graph/stats": {
+      "get": {
+        "operationId": "getGraphStats",
+        "responses": {
+          "200": {
+            "description": "GraphStats JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Return edge counts by relation type, total life events, and total person connections",
+        "tags": [
+          "Graph"
+        ]
+      }
+    },
     "/v1/heatmap": {
       "get": {
         "operationId": "getPhotoHeatmap",
@@ -2622,6 +2961,50 @@
           }
         },
         "summary": "Merge another face cluster into this person",
+        "tags": [
+          "Photos"
+        ]
+      }
+    },
+    "/v1/photos/ask": {
+      "get": {
+        "operationId": "askPhotosGet",
+        "responses": {
+          "200": {
+            "description": "PhotosAskResponse JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Grounded multi-hop natural-language query across people, places, life events, OCR, transcripts, and captions",
+        "tags": [
+          "Photos"
+        ]
+      },
+      "post": {
+        "operationId": "askPhotosPost",
+        "responses": {
+          "200": {
+            "description": "PhotosAskResponse JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Grounded multi-hop natural-language query (JSON body) across people, places, life events, OCR, transcripts, and captions",
         "tags": [
           "Photos"
         ]
@@ -3215,6 +3598,10 @@
     {
       "description": "Timeline, assets, albums, people, faces, and places",
       "name": "Photos"
+    },
+    {
+      "description": "Relationship and life-event knowledge graph statistics, connections, events, and rebuilds",
+      "name": "Graph"
     },
     {
       "description": "Folder-tree Finder/Files interface backed by the `files` bucket",

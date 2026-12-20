@@ -834,7 +834,7 @@ async fn h_people(headers: HeaderMap) -> Response {
         return e.into_response();
     }
     axum::Json(json!({
-        "people": [{"id": 1, "name": "Luka", "kind": "person", "photos": 42}]
+        "people": [{"id": 1, "name": "Alex", "kind": "person", "photos": 42}]
     }))
     .into_response()
 }
@@ -1186,7 +1186,7 @@ async fn files_sigv4_put_get_range_stat_cp_rm_search_and_s3_alias() {
             "--content-type",
             "text/plain",
             "--meta",
-            "author=luka",
+            "author=alex",
             "--json",
         ],
         &env,
@@ -1215,7 +1215,7 @@ async fn files_sigv4_put_get_range_stat_cp_rm_search_and_s3_alias() {
     let stat: ObjectInfo = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         stat.metadata.get("author").map(String::as_str),
-        Some("luka")
+        Some("alex")
     );
 
     // Get to file

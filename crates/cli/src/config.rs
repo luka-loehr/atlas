@@ -291,8 +291,8 @@ mod tests {
     fn rejects_option_injection_in_ssh_host() {
         assert_eq!(validate_ssh_host("atlas").unwrap(), "atlas");
         assert_eq!(
-            validate_ssh_host("luka@atlas.example.ts.net").unwrap(),
-            "luka@atlas.example.ts.net"
+            validate_ssh_host("user@atlas.example.ts.net").unwrap(),
+            "user@atlas.example.ts.net"
         );
         assert!(validate_ssh_host("").is_err());
         assert!(validate_ssh_host("   ").is_err());

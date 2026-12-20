@@ -118,7 +118,7 @@ pub fn fold(text: &str) -> String {
 }
 
 /// Normalize German umlaut transliterations (`ae`/`oe`/`ue` -> `a`/`o`/`u`)
-/// so "Loehr", "Lohr", and "Löhr" all compare equal.
+/// so "Boehm", "Bohm", and "Böhm" all compare equal.
 fn fold_digraphs(word: &str) -> String {
     word.replace("ae", "a")
         .replace("oe", "o")
@@ -170,12 +170,26 @@ pub fn parse(query: &str, lexicon: &Lexicon, today: NaiveDate) -> Parsed {
     let mut claimed = vec![false; tokens.len()];
 
     // Pass 1: exact names, first+last (skipping middle names), leading-word
-    // matches ("Luka" -> "Luka Löhr"), places and albums — longest spans first.
+    // matches ("Alex" -> "Alex Böhm"), places and albums — longest spans first.
     let person_names: Vec<(Vec<String>, usize)> = lexicon
         .people
         .iter()
         .enumerate()
         .map(|(i, p)| (words(&p.name), i))
+        .filter(|(w, _)| !w.is_empty())
+        .collect();
+    let place_words: Vec<(Vec<String>, usize)> = lexicon
+        .places
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (words(&p.name), i))
+        .filter(|(w, _)| !w.is_empty())
+        .collect();
+    let album_words: Vec<(Vec<String>, usize)> = lexicon
+        .albums
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (words(&a.title), i))
         .filter(|(w, _)| !w.is_empty())
         .collect();
     for len in (1..=4).rev() {
@@ -192,21 +206,18 @@ pub fn parse(query: &str, lexicon: &Lexicon, today: NaiveDate) -> Parsed {
                         .people
                         .push((person.id, person.name.clone(), person.kind.clone()));
                 }
-            } else if let Some(place) = lexicon
-                .places
-                .iter()
-                .find(|p| span_eq(&words(&p.name), span))
-            {
+            } else if let Some((_, pi)) = place_words.iter().find(|(w, _)| span_eq(w, span)) {
+                let place = &lexicon.places[*pi];
                 if !parsed.places.iter().any(|(name, _)| *name == place.name) {
                     parsed
                         .places
                         .push((place.name.clone(), place.places.clone()));
                 }
-            } else if let Some(album) = lexicon
-                .albums
+            } else if let Some((_, ai)) = album_words
                 .iter()
-                .find(|a| len >= 1 && span_eq(&words(&a.title), span) && !is_common(span))
+                .find(|(w, _)| span_eq(w, span) && !is_common(span))
             {
+                let album = &lexicon.albums[*ai];
                 parsed.albums.push((album.id, album.title.clone()));
             } else {
                 at += 1;
@@ -309,8 +320,8 @@ fn find_person<'a>(
     if span.len() == 1 && span[0].chars().count() < 2 {
         return None;
     }
-    // 2. First + last name skipping middle names ("Carla Straub" -> "Carla Johanna Jette Straub").
-    // Restricted to 2-word spans so "Carla Luka Straub" never swallows "Luka".
+    // 2. First + last name skipping middle names ("Clara Weber" -> "Clara Johanna Lena Weber").
+    // Restricted to 2-word spans so "Clara Alex Weber" never swallows "Alex".
     if span.len() == 2
         && let Some(p) = names
             .iter()
@@ -322,7 +333,7 @@ fn find_person<'a>(
     {
         return Some(p);
     }
-    // 3. First name (or leading words of a longer name, e.g. "Luka" -> "Luka Löhr")
+    // 3. First name (or leading words of a longer name, e.g. "Alex" -> "Alex Böhm")
     names
         .iter()
         .filter(|(w, _)| w.len() > span.len() && span_eq(&w[..span.len()], span))
@@ -336,7 +347,7 @@ fn find_person_partial<'a>(
     lexicon: &'a Lexicon,
 ) -> Option<&'a Person> {
     let t_chars = token.chars().count();
-    // 1. Exact surname or middle-name word ("Marek" -> "Florentine Marek", "Lohr" -> "Luka Löhr")
+    // 1. Exact surname or middle-name word ("Kraft" -> "Florian Kraft", "Bohm" -> "Alex Böhm")
     if let Some(p) = names
         .iter()
         .filter(|(w, _)| w.len() > 1 && w[1..].iter().any(|part| tok_eq(part, token)))
@@ -348,7 +359,7 @@ fn find_person_partial<'a>(
     if t_chars < 4 || PREFIX_STOP.contains(&token) {
         return None;
     }
-    // 2. Half-name / prefix of first name ("Ande" -> "Andelka Löhr") requiring >= 4 chars
+    // 2. Half-name / prefix of first name ("Flor" -> "Florian Kraft") requiring >= 4 chars
     // and at least half of the word length to avoid hijacking semantic queries.
     if let Some(p) = names
         .iter()

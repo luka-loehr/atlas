@@ -9,9 +9,27 @@ use tokio_postgres::Row;
 
 use crate::{ApiError, ApiResult, AppState, util};
 
+const MAX_TRANSCRIPT_TEXT_BYTES: usize = 1_000_000;
+const MAX_TRANSCRIPT_SEGMENTS: usize = 20_000;
+const MAX_SEGMENT_TEXT_BYTES: usize = 16_384;
+const MAX_LANGUAGE_LEN: usize = 32;
+const MAX_MODEL_LEN: usize = 128;
+
 pub(crate) fn validate_put_request(req: &PutTranscriptRequest) -> ApiResult<()> {
-    if req.model.trim().is_empty() {
-        return Err(ApiError::BadRequest("model must not be empty"));
+    let model = req.model.trim();
+    if model.is_empty() || model.chars().count() > MAX_MODEL_LEN {
+        return Err(ApiError::BadRequest("model must be 1 to 128 characters"));
+    }
+    if req.language.trim().chars().count() > MAX_LANGUAGE_LEN {
+        return Err(ApiError::BadRequest(
+            "language must be at most 32 characters",
+        ));
+    }
+    if req.text.len() > MAX_TRANSCRIPT_TEXT_BYTES {
+        return Err(ApiError::BadRequest("transcript text exceeds 1 MB limit"));
+    }
+    if req.segments.len() > MAX_TRANSCRIPT_SEGMENTS {
+        return Err(ApiError::BadRequest("too many transcript segments"));
     }
     if let Some(d) = req.duration_s
         && (!d.is_finite() || d < 0.0)
@@ -29,6 +47,9 @@ pub(crate) fn validate_put_request(req: &PutTranscriptRequest) -> ApiResult<()> 
             return Err(ApiError::BadRequest(
                 "segment timestamps must be non-negative and end_s >= start_s",
             ));
+        }
+        if seg.text.len() > MAX_SEGMENT_TEXT_BYTES {
+            return Err(ApiError::BadRequest("segment text exceeds 16 KB limit"));
         }
     }
     Ok(())

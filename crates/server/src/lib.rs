@@ -2,7 +2,6 @@
 //! The Atlas backend library, exposing the application state, router builder,
 //! and subsystems for both the `atlas-server` binary and full integration tests.
 
-pub mod auth;
 pub mod config;
 pub mod drive;
 pub mod error;

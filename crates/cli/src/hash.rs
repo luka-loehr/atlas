@@ -139,8 +139,8 @@ mod tests {
     fn repo_hash_canonicalizes() {
         // trailing .git and case do not change the hash
         assert_eq!(
-            repo_hash_of("https://github.com/luka-loehr/Dairo-Frontend.git"),
-            repo_hash_of("https://github.com/luka-loehr/dairo-frontend")
+            repo_hash_of("https://github.com/example-org/Sample-Frontend.git"),
+            repo_hash_of("https://github.com/example-org/sample-frontend")
         );
     }
 }

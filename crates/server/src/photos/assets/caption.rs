@@ -8,15 +8,47 @@ use tokio_postgres::Row;
 
 use crate::{ApiError, ApiResult, AppState, util};
 
+const MAX_CAPTION_BYTES: usize = 64_000;
+const MAX_SCENE_TYPE_LEN: usize = 128;
+const MAX_MODEL_LEN: usize = 128;
+const MAX_TAGS: usize = 256;
+const MAX_TAG_LEN: usize = 128;
+const MAX_ENTITIES_BYTES: usize = 128_000;
+
 pub(crate) fn validate_put_request(req: &PutCaptionRequest) -> ApiResult<()> {
-    if req.caption.trim().is_empty() {
+    let caption = req.caption.trim();
+    if caption.is_empty() {
         return Err(ApiError::BadRequest("caption must not be empty"));
     }
-    if req.model.trim().is_empty() {
-        return Err(ApiError::BadRequest("model must not be empty"));
+    if caption.len() > MAX_CAPTION_BYTES {
+        return Err(ApiError::BadRequest("caption exceeds 64 KB limit"));
+    }
+    let model = req.model.trim();
+    if model.is_empty() || model.chars().count() > MAX_MODEL_LEN {
+        return Err(ApiError::BadRequest("model must be 1 to 128 characters"));
+    }
+    if req.scene_type.trim().chars().count() > MAX_SCENE_TYPE_LEN {
+        return Err(ApiError::BadRequest(
+            "scene_type must be at most 128 characters",
+        ));
+    }
+    if req.tags.len() > MAX_TAGS {
+        return Err(ApiError::BadRequest("at most 256 tags allowed"));
+    }
+    if req
+        .tags
+        .iter()
+        .any(|t| t.trim().chars().count() > MAX_TAG_LEN)
+    {
+        return Err(ApiError::BadRequest(
+            "each tag must be at most 128 characters",
+        ));
     }
     if !req.entities.is_object() {
         return Err(ApiError::BadRequest("entities must be a JSON object"));
+    }
+    if serde_json::to_vec(&req.entities).is_ok_and(|b| b.len() > MAX_ENTITIES_BYTES) {
+        return Err(ApiError::BadRequest("entities exceeds 128 KB limit"));
     }
     Ok(())
 }

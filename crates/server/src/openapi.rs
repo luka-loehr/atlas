@@ -85,6 +85,11 @@ pub const REGISTERED_OPERATIONS: &[(&str, &[&str])] = &[
     ("/v1/search", &["get"]),
     ("/v1/search/warm", &["post"]),
     ("/v1/photos/ask", &["get", "post"]),
+    // Relationship & Life Graph
+    ("/v1/graph/stats", &["get"]),
+    ("/v1/graph/person/{id}", &["get"]),
+    ("/v1/graph/events", &["get"]),
+    ("/v1/graph/rebuild", &["post"]),
     // Drive (hierarchical view over the `files` bucket)
     ("/v1/drive/folders", &["post"]),
     ("/v1/drive/folders/{id}", &["get", "patch", "delete"]),
@@ -156,6 +161,7 @@ pub fn spec() -> Value {
             { "name": "S3", "description": "AWS S3 wire-compatible XML & streaming object storage protocol (SigV4 + Presigned URLs)" },
             { "name": "MediaSearch", "description": "Structured developer API for semantic embeddings, people, pets, places, OCR, and visual similarity" },
             { "name": "Photos", "description": "Timeline, assets, albums, people, faces, and places" },
+            { "name": "Graph", "description": "Relationship and life-event knowledge graph statistics, connections, events, and rebuilds" },
             { "name": "Drive", "description": "Folder-tree Finder/Files interface backed by the `files` bucket" },
             { "name": "Shares", "description": "Expiring album and photo share links" },
             { "name": "System", "description": "Host telemetry, GPU/SMART metrics, containers, PTY terminal, and power" }
@@ -330,6 +336,19 @@ pub fn spec() -> Value {
             "/v1/photos/ask": {
                 "get": op("Photos", "askPhotosGet", "Grounded multi-hop natural-language query across people, places, life events, OCR, transcripts, and captions", "PhotosAskResponse JSON"),
                 "post": op("Photos", "askPhotosPost", "Grounded multi-hop natural-language query (JSON body) across people, places, life events, OCR, transcripts, and captions", "PhotosAskResponse JSON")
+            },
+            // Relationship & Life Graph
+            "/v1/graph/stats": {
+                "get": op("Graph", "getGraphStats", "Return edge counts by relation type, total life events, and total person connections", "GraphStats JSON")
+            },
+            "/v1/graph/person/{id}": {
+                "get": op("Graph", "getPersonGraph", "Return co-appearing connections, top places, life events, and OCR/speech mentions for a person", "Person graph JSON")
+            },
+            "/v1/graph/events": {
+                "get": op("Graph", "listGraphEvents", "Paginated list of clustered life events with cover asset, people, place, and summary", "Paginated life events JSON")
+            },
+            "/v1/graph/rebuild": {
+                "post": op("Graph", "rebuildGraph", "Trigger a full idempotent rebuild of life events, person connections, mentions, and near-duplicate edges (Owner/Admin only)", "GraphRebuildReport JSON")
             },
             // Drive
             "/v1/drive/folders": { "post": op("Drive", "createDriveFolder", "Create folder in Drive (`files` bucket)", "Folder ID and name") },
@@ -605,6 +624,24 @@ pub fn spec() -> Value {
                         "citations": { "type": "array", "items": { "$ref": "#/components/schemas/AskCitation" } },
                         "related_people": { "type": "array", "items": { "$ref": "#/components/schemas/AskRelatedPerson" } },
                         "related_events": { "type": "array", "items": { "$ref": "#/components/schemas/AskRelatedEvent" } }
+                    }
+                },
+                "GraphStats": {
+                    "type": "object",
+                    "required": ["edges_by_rel", "total_edges", "total_life_events", "total_person_connections"],
+                    "properties": {
+                        "edges_by_rel": { "type": "object", "additionalProperties": { "type": "integer" } },
+                        "total_edges": { "type": "integer" },
+                        "total_life_events": { "type": "integer" },
+                        "total_person_connections": { "type": "integer" }
+                    }
+                },
+                "GraphRebuildReport": {
+                    "type": "object",
+                    "required": ["stats", "elapsed_ms"],
+                    "properties": {
+                        "stats": { "$ref": "#/components/schemas/GraphStats" },
+                        "elapsed_ms": { "type": "integer" }
                     }
                 }
             }

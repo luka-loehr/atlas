@@ -128,6 +128,11 @@ pub async fn update(
     let mut updated = 0;
     if let Some(name) = &b.name {
         let name = name.trim();
+        if name.chars().count() > 200 {
+            return Err(ApiError::BadRequest(
+                "person name must be at most 200 characters",
+            ));
+        }
         let value = (!name.is_empty()).then_some(name);
         updated += c
             .execute(

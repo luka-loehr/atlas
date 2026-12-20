@@ -163,6 +163,9 @@ pub(super) async fn search(
     if term.is_empty() {
         return Ok(Json(json!({ "files": [], "folders": [] })));
     }
+    if term.chars().count() > 512 {
+        return Err(ApiError::BadRequest("query is too long"));
+    }
     let like = format!("%{}%", util::like_escape(term));
     let c = app.pool.get().await?;
     let with_folder = |r: &Row| {
