@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, Utc};
 
 use super::parse::Parsed;
-use super::text::text_pattern;
+use super::text::{text_pattern, transcript_snippet};
 use super::vectors::Hit;
 use super::{Embedding, RELATIVE_Z};
 use crate::photos::{COLS, Columns, Item, VISIBLE};
@@ -37,9 +37,11 @@ pub(super) async fn open_search(
     parsed: &Parsed,
     embedding: Embedding,
     debug_scores: &mut Vec<f32>,
+    transcript_snippets: &mut HashMap<String, String>,
 ) -> ApiResult<(Columns, &'static str)> {
     let like = format!("%{}%", util::like_escape(term));
-    let text_like = text_pattern(&parsed.text.clone().unwrap_or_else(|| term.to_string()));
+    let query_text = parsed.text.clone().unwrap_or_else(|| term.to_string());
+    let text_like = text_pattern(&query_text);
     let year_range: Option<(DateTime<Utc>, DateTime<Utc>)> = (term.len() == 4
         && term.chars().all(|ch| ch.is_ascii_digit()))
     .then(|| term.parse::<i32>().ok())
@@ -51,7 +53,7 @@ pub(super) async fn open_search(
     });
     let year_start = year_range.map(|(s, _)| s);
     let year_end = year_range.map(|(_, e)| e);
-    // ranked: text in the image, then filename / year
+    // ranked: text in the image or video speech transcript, then filename / year
     let rows = c
         .query(
             &format!(
@@ -59,20 +61,32 @@ pub(super) async fn open_search(
                      -- whole names, places and albums are filters (parse.rs);
                      -- a word that only begins one ('car' of Carla) is offered
                      -- as a suggestion above the results, not as its photos
-                     SELECT t.asset_id AS id, 3 AS rank FROM asset_text t WHERE lower(t.text) ~ $2
+                     SELECT t.asset_id AS id, 3 AS rank, FALSE AS from_transcript
+                     FROM asset_text t WHERE lower(t.text) ~ $2
                    UNION ALL
-                     SELECT a.id, 4 FROM assets a
+                     SELECT tr.asset_id AS id, 3 AS rank, TRUE AS from_transcript
+                     FROM asset_transcripts tr
+                     WHERE to_tsvector('simple', tr.text) @@ websearch_to_tsquery('simple', $5)
+                        OR tr.text ~* $2
+                        OR (char_length($5) >= 5 AND $5 <% tr.text)
+                   UNION ALL
+                     SELECT a.id, 4, FALSE FROM assets a
                      WHERE a.orig_name ILIKE $1
                         OR ($3::timestamptz IS NOT NULL AND a.taken_at >= $3 AND a.taken_at < $4)
                  ), best AS (
-                     SELECT id, min(rank) AS rank FROM hits GROUP BY id
+                     SELECT id, min(rank) AS rank, bool_or(from_transcript) AS from_transcript
+                     FROM hits GROUP BY id
                  )
-                 SELECT {COLS}, best.rank FROM assets JOIN best ON best.id = assets.id
+                 SELECT {COLS}, best.rank,
+                        CASE WHEN best.from_transcript THEN tr.text ELSE NULL END
+                 FROM assets
+                 JOIN best ON best.id = assets.id
+                 LEFT JOIN asset_transcripts tr ON tr.asset_id = assets.id
                  WHERE {VISIBLE}
                  ORDER BY best.rank, assets.taken_at DESC NULLS LAST
                  LIMIT {STRUCTURED_LIMIT}"
             ),
-            &[&like, &text_like, &year_start, &year_end],
+            &[&like, &text_like, &year_start, &year_end, &query_text],
         )
         .await?;
     // Release the DB connection before awaiting the ML HTTP call and vector scan.
@@ -82,6 +96,11 @@ pub(super) async fn open_search(
     let mut seen = HashSet::with_capacity(rows.len());
     for row in &rows {
         let item = Item::from_row(row, app.cfg.tz);
+        if let Some(tr_text) = row.get::<_, Option<String>>(10)
+            && let Some(snippet) = transcript_snippet(&tr_text, &query_text)
+        {
+            transcript_snippets.insert(item.id.clone(), snippet);
+        }
         seen.insert(item.id.clone());
         assets.push(item);
         debug_scores.push(99.0);

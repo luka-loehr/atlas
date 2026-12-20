@@ -329,6 +329,8 @@ pub struct MediaSearchItem {
     pub place: Option<String>,
     pub people: Vec<MediaPersonRef>,
     pub ocr_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_snippet: Option<String>,
     pub score: Option<f32>,
     pub urls: MediaUrls,
 }
@@ -339,4 +341,37 @@ pub struct MediaSearchResponse {
     pub semantic: String,
     pub total: usize,
     pub items: Vec<MediaSearchItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TranscriptSegment {
+    #[serde(alias = "start")]
+    pub start_s: f64,
+    #[serde(alias = "end")]
+    pub end_s: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetTranscript {
+    pub asset_id: String,
+    pub language: String,
+    pub text: String,
+    pub segments: Vec<TranscriptSegment>,
+    pub model: String,
+    pub duration_s: Option<f32>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PutTranscriptRequest {
+    #[serde(default)]
+    pub language: String,
+    pub text: String,
+    #[serde(default)]
+    pub segments: Vec<TranscriptSegment>,
+    pub model: String,
+    #[serde(default)]
+    pub duration_s: Option<f32>,
 }

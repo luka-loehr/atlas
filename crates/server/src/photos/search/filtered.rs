@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::dates::When;
 use super::parse::Parsed;
-use super::text::text_pattern;
+use super::text::{text_pattern, transcript_snippet};
 use super::{Embedding, RELATIVE_Z};
 use crate::photos::{COLS, Columns, Item, VISIBLE};
 use crate::{ApiResult, AppState};
@@ -24,6 +24,7 @@ pub(super) async fn filtered(
     parsed: &Parsed,
     embedding: Embedding,
     debug_scores: &mut Vec<f32>,
+    transcript_snippets: &mut HashMap<String, String>,
 ) -> ApiResult<(Columns, &'static str)> {
     use tokio_postgres::types::ToSql;
     let mut conditions: Vec<String> = vec![VISIBLE.to_string()];
@@ -107,18 +108,38 @@ pub(super) async fn filtered(
 
     let mut semantic = "skipped";
     if let (Some(text), Some(embedding)) = (&parsed.text, embedding) {
-        // what the text says it shows: text in the image first, then the look
+        // what the text says it shows: OCR text and speech transcripts first, then the look
         let ids: Vec<String> = items.iter().map(|(i, _)| i.id.clone()).collect();
         let pattern = text_pattern(text);
-        let reads: HashSet<String> = c
-            .query(
+        let ocr_params: &[&(dyn ToSql + Sync)] = &[&ids, &pattern];
+        let tr_params: &[&(dyn ToSql + Sync)] = &[&ids, &pattern, text];
+        let (ocr_rows, transcript_rows) = tokio::try_join!(
+            c.query(
                 "SELECT asset_id FROM asset_text WHERE asset_id = ANY($1) AND lower(text) ~ $2",
-                &[&ids, &pattern],
-            )
-            .await?
-            .iter()
-            .map(|r| r.get(0))
-            .collect();
+                ocr_params,
+            ),
+            c.query(
+                "SELECT asset_id, text FROM asset_transcripts
+                 WHERE asset_id = ANY($1)
+                   AND (
+                       to_tsvector('simple', text) @@ websearch_to_tsquery('simple', $3)
+                       OR text ~* $2
+                       OR (char_length($3) >= 5 AND $3 <% text)
+                   )",
+                tr_params,
+            ),
+        )?;
+        let mut reads: HashSet<String> = ocr_rows.iter().map(|r| r.get(0)).collect();
+        let mut matched_transcripts: HashMap<String, String> =
+            HashMap::with_capacity(transcript_rows.len());
+        for row in &transcript_rows {
+            let aid: String = row.get(0);
+            let tr_text: String = row.get(1);
+            reads.insert(aid.clone());
+            if let Some(snippet) = transcript_snippet(&tr_text, text) {
+                matched_transcripts.insert(aid, snippet);
+            }
+        }
         // Release the DB connection before awaiting the ML HTTP call and vector scan.
         drop(c);
         let scores = match embedding.await {
@@ -153,6 +174,11 @@ pub(super) async fn filtered(
         } else {
             FILTERED_TEXT_FALLBACK.min(items.len())
         });
+        for (item, _) in &items {
+            if let Some(snippet) = matched_transcripts.remove(&item.id) {
+                transcript_snippets.insert(item.id.clone(), snippet);
+            }
+        }
         *debug_scores = items
             .iter()
             .map(|(i, _)| {
