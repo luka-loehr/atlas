@@ -324,14 +324,20 @@ into `/usr/local/lib/atlas/llama-server`, and downloads into `~/models`
 | [RF-DETR Large](https://github.com/roboflow/rf-detr) (exported to ONNX at install) | 130 MB | animals (Apache-2.0) |
 | [pet-recognition-large](https://huggingface.co/open-noodle/pet-recognition-large) (ONNX) | 1.2 GB | which dog or cat it is (Apache-2.0) |
 | [PP-OCRv6 medium](https://huggingface.co/PaddlePaddle) detection + recognition (ONNX) | 140 MB | text in photos and videos, 18,708 characters (Apache-2.0) |
+| [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (optional local CUDA ASR) | ~1.2 GB | video speech transcription into `asset_transcripts` via `PUT /v1/assets/{id}/transcript` (CC-BY-4.0) |
+| [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) (optional local CUDA VLM) | ~2.5–4 GB | dense scene & document captions, tags, and entities into `asset_captions` via `PUT /v1/assets/{id}/caption` (Apache-2.0) |
 
 The vision models run on ONNX Runtime 1.31 with CUDA (installed from
 NVIDIA's and Microsoft's wheels into `/usr/local/lib/atlas/onnxruntime`),
 within a VRAM budget of the card's memory less 5 GB for the embedding
-model, and on the CPU when there is no room. Nothing generative runs
-anywhere. The embedding model is loaded on first use
-and unloaded after ten idle minutes (`ATLAS_ML_IDLE_S`), which returns its
-4.7 GB of GPU memory.
+model, and on the CPU when there is no room. Everything runs locally on your
+GPU — no cloud inference APIs are called. The embedding model is loaded on
+first use and unloaded after ten idle minutes (`ATLAS_ML_IDLE_S`), which
+returns its 4.7 GB of GPU memory. Optional video ASR (`Parakeet TDT 0.6B v3`)
+and VLM captioning (`Qwen3-VL-4B-Instruct`) workers push results through the
+authenticated `/v1/assets/{id}/transcript` and `/v1/assets/{id}/caption` APIs,
+and `POST /v1/graph/rebuild` materializes the life & relationship graph used by
+`/v1/graph/*` and `/v1/photos/ask`.
 
 ### 6.2 Configuration
 

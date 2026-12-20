@@ -18,7 +18,8 @@ Most homelabs end up stitching together three separate stacks (a photo server, a
 | Capability | Atlas | Immich | MinIO | Nextcloud |
 | --- | --- | --- | --- | --- |
 | **Native SwiftUI iOS / iPadOS / macOS app** | Yes (single codebase) | Mobile (Flutter) / Web | No | Partial / Web |
-| **Local GPU semantic search + faces + pets + OCR** | Yes (`wemm2b`, SCRFD, AdaFace, PP-OCRv6) | Yes (CLIP + faces) | No | Plugin |
+| **Local GPU search, faces, pets, OCR, ASR & VLM** | Yes (`wemm2b`, SCRFD, AdaFace, PP-OCRv6, Parakeet TDT 0.6B v3, Qwen3-VL-4B) | Yes (CLIP + faces) | No | Plugin |
+| **Life & relationship graph + grounded `/v1/photos/ask`** | Yes (`life_events`, `person_connections`, multi-hop citations) | No | No | No |
 | **AWS S3 wire protocol (`/s3`, SigV4, multipart)** | Yes (built-in) | No | Yes | External |
 | **Unified `media` + `files` buckets + custom buckets** | Yes (bi-directional sync) | No | Buckets only | No |
 | **Scoped IAM keys (`ATLK…`) + per-key rate limits** | Yes (AES-256-GCM at rest) | API keys | Yes | App passwords |
@@ -33,9 +34,9 @@ Most homelabs end up stitching together three separate stacks (a photo server, a
 ```text
 iPhone / iPad / Mac (SwiftUI)  ──┐
 Standalone CLI (`atlas`)       ──┼── Tailscale ──► atlas-server (Rust/axum :8787)
-S3 Clients (awscli, rclone)    ──┘                   ├── Postgres 17 + pgvector (metadata, embeddings, IAM)
+S3 Clients (awscli, rclone)    ──┘                   ├── Postgres 17 + pgvector (metadata, vectors, FTS/trigram, life graph, IAM)
                                                      ├── Local Storage (/srv/bulk: photos, drive, S3 blobs)
-                                                     ├── atlas-ml (local GPU: WeMM-2B, faces, pets, OCR)
+                                                     ├── Local GPU ML (WeMM-2B, faces, pets, OCR, Parakeet ASR, Qwen3-VL)
                                                      └── Optional: atlas-share (Cloudflare Worker + R2, 7d TTL)
 ```
 
@@ -44,8 +45,13 @@ S3 Clients (awscli, rclone)    ──┘                   ├── Postgres 17
 ## Key Features
 
 - **Photo library & instant timeline** — precomputed compressed timeline, on-device tile cache (zero blank frames at any scroll speed), albums, people, pets, places, favorites, archive, locked album, and trash.
-- **Search that understands natural language** — `"alex and sam at the beach"`, `"rex in spain"`, `"summer 2024 videos"`: combines structured filters (people, pets, places, dates, video) with 2048-d `wemm2b` visual embeddings and full-resolution OCR.
+- **Search that understands natural language** — `"alex and sam at the beach"`, `"rex in spain"`, `"summer 2024 videos"`: combines structured filters (people, pets, places, dates, video) with 2048-d `wemm2b` visual embeddings, full-resolution OCR, video speech transcripts, VLM scene captions, and life-graph boosts.
 - **Full-resolution faces, pets & text** — every photo at full resolution and ~1 fps of every video; detects group faces, distinguishes individual dogs and cats, and indexes signs, screenshots, and documents.
+- **Video Speech Transcription** — local CUDA ASR with **NVIDIA Parakeet TDT 0.6B v3**, stored with timestamped segments in `asset_transcripts` (PostgreSQL `simple` FTS + `pg_trgm` trigram indexes), managed via `GET`/`PUT /v1/assets/{id}/transcript`, and surfaced directly in photo/video search and playback.
+- **Local VLM Scene & Document Intelligence** — local CUDA vision-language captioning with **Qwen3-VL-4B-Instruct**, storing dense scene/document captions, `scene_type`, normalized `tags`, and structured `entities` in `asset_captions` (FTS + trigram + GIN tag indexes), managed via `GET`/`PUT /v1/assets/{id}/caption` and fused into search.
+- **Life & Relationship Graph** — idempotent graph engine building `life_events` (chronological trips and chapters), `person_connections` (shared assets, events, top places, affinity score), and typed cross-domain edges (`co_appears_with`, `mentions` from OCR and video speech, `in_event`, `near_duplicate`), exposed at `GET /v1/graph/stats`, `GET /v1/graph/person/{id}`, `GET /v1/graph/events`, and `POST /v1/graph/rebuild`.
+- **Grounded Multi-Hop Memory & Reasoning (`GET`/`POST /v1/photos/ask`)** — answers natural-language memory questions strictly from real Postgres facts with zero hallucination by traversing faces, `person_connections`, `life_events`, `mentions`, OCR, timestamped speech transcripts, and VLM captions in parallel, returning a grounded answer with asset citations (`timestamp_s`, `snippet`, `reasons`), `related_people`, and `related_events`.
+- **Native SwiftUI App (iOS, iPadOS, macOS)** — single SwiftUI codebase with `Mutex`-synchronized auth/color/cache state, off-MainActor WebSocket decoding, atomic Keychain updates, path-traversal-hardened Drive downloads, cancelled in-flight search without collection-view teardown, and subtle matched speech/scene snippet context across Search, Viewer, and InfoSheet.
 - **AWS S3-compatible object storage (`/s3`)** — `ListObjectsV2`, streaming `Range` (`206`), Multipart Uploads, `CopyObject`, batch `DeleteObjects`, SigV4 headers and presigned URLs, plus native `/v1/buckets/*` REST endpoints. Built-in `media` and `files` buckets stay bidirectionally synced with Photos and Drive alongside custom buckets.
 - **Accounts, scoped IAM keys & rate limits** — `admin`, `member`, and `service` accounts; `ATLK…` / `atls_…` keypairs sealed at rest with AES-256-GCM (HKDF-SHA256); per-bucket allowlists, granular scopes (`read`, `write`, `delete`, `media:search`, `admin`), instant revocation, and sharded per-key token-bucket rate limits.
 - **Developer Media API & OpenAPI 3.1** — structured `/v1/media/search` and `/v1/media/similar/{id}` backed by a code-generated [OpenAPI 3.1 schema](openapi/openapi.json) served live at `/openapi.json`.
@@ -116,7 +122,7 @@ Bug reports, ideas, and pull requests are welcome — see [CONTRIBUTING.md](CONT
 ## License
 
 MIT License — see [LICENSE](LICENSE).  
-Model weights downloaded at setup keep their own licenses: WeMM-Embedding-2B, RF-DETR, pet-recognition-large, and PP-OCRv6 under Apache-2.0; InsightFace's SCRFD (`buffalo_l`) and AdaFace's WebFace12M weights for non-commercial research. The Inter font in `crates/server/assets/fonts` is under the SIL Open Font License.
+Model weights downloaded at setup keep their own licenses: WeMM-Embedding-2B, RF-DETR, pet-recognition-large, PP-OCRv6, Qwen3-VL-4B-Instruct, and NVIDIA Parakeet TDT 0.6B v3 under Apache-2.0 / CC-BY-4.0 (see model cards); InsightFace's SCRFD (`buffalo_l`) and AdaFace's WebFace12M weights for non-commercial research. The Inter font in `crates/server/assets/fonts` is under the SIL Open Font License.
 
 ---
 
