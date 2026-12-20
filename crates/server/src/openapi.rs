@@ -83,6 +83,7 @@ pub const REGISTERED_OPERATIONS: &[(&str, &[&str])] = &[
     ("/v1/covers", &["get"]),
     ("/v1/search", &["get"]),
     ("/v1/search/warm", &["post"]),
+    ("/v1/photos/ask", &["get", "post"]),
     // Drive (hierarchical view over the `files` bucket)
     ("/v1/drive/folders", &["post"]),
     ("/v1/drive/folders/{id}", &["get", "patch", "delete"]),
@@ -321,6 +322,10 @@ pub fn spec() -> Value {
             "/v1/covers": { "get": op("Photos", "getCategoryCovers", "Cover thumbnails for library categories", "Covers JSON") },
             "/v1/search": { "get": op("Photos", "searchLibrary", "Columnar hybrid search used by native iOS & macOS apps", "Search payload") },
             "/v1/search/warm": { "post": op("Photos", "warmSearchModel", "Preload GPU embedding model and refresh vector matrix", "Warm status") },
+            "/v1/photos/ask": {
+                "get": op("Photos", "askPhotosGet", "Grounded multi-hop natural-language query across people, places, life events, OCR, transcripts, and captions", "PhotosAskResponse JSON"),
+                "post": op("Photos", "askPhotosPost", "Grounded multi-hop natural-language query (JSON body) across people, places, life events, OCR, transcripts, and captions", "PhotosAskResponse JSON")
+            },
             // Drive
             "/v1/drive/folders": { "post": op("Drive", "createDriveFolder", "Create folder in Drive (`files` bucket)", "Folder ID and name") },
             "/v1/drive/folders/{id}": {
@@ -523,6 +528,63 @@ pub fn spec() -> Value {
                         "duration_s": { "type": ["number", "null"] },
                         "created_at": { "type": "string", "format": "date-time" },
                         "updated_at": { "type": "string", "format": "date-time" }
+                    }
+                },
+                "AskCitation": {
+                    "type": "object",
+                    "required": ["asset_id", "media_type", "people", "reasons", "score"],
+                    "properties": {
+                        "asset_id": { "type": "string" },
+                        "media_type": { "type": "string", "enum": ["photo", "video"] },
+                        "taken_at": { "type": ["string", "null"], "format": "date-time" },
+                        "place": { "type": ["string", "null"] },
+                        "people": { "type": "array", "items": { "type": "string" } },
+                        "reasons": { "type": "array", "items": { "type": "string" } },
+                        "snippet": { "type": ["string", "null"] },
+                        "timestamp_s": { "type": ["number", "null"] },
+                        "score": { "type": "number" }
+                    }
+                },
+                "AskRelatedPerson": {
+                    "type": "object",
+                    "required": ["id", "name", "kind", "shared_assets", "shared_events", "top_places", "score"],
+                    "properties": {
+                        "id": { "type": "integer" },
+                        "name": { "type": "string" },
+                        "kind": { "type": "string" },
+                        "shared_assets": { "type": "integer" },
+                        "shared_events": { "type": "integer" },
+                        "first_seen": { "type": ["string", "null"], "format": "date-time" },
+                        "last_seen": { "type": ["string", "null"], "format": "date-time" },
+                        "top_places": { "type": "array", "items": { "type": "string" } },
+                        "score": { "type": "number" }
+                    }
+                },
+                "AskRelatedEvent": {
+                    "type": "object",
+                    "required": ["id", "title", "start_at", "end_at", "asset_count", "people", "summary"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "title": { "type": "string" },
+                        "start_at": { "type": "string", "format": "date-time" },
+                        "end_at": { "type": "string", "format": "date-time" },
+                        "place": { "type": ["string", "null"] },
+                        "asset_count": { "type": "integer" },
+                        "people": { "type": "array", "items": { "type": "string" } },
+                        "summary": { "type": "string" },
+                        "cover_asset_id": { "type": ["string", "null"] }
+                    }
+                },
+                "PhotosAskResponse": {
+                    "type": "object",
+                    "required": ["query", "answer", "total_matches", "citations", "related_people", "related_events"],
+                    "properties": {
+                        "query": { "type": "string" },
+                        "answer": { "type": "string" },
+                        "total_matches": { "type": "integer" },
+                        "citations": { "type": "array", "items": { "$ref": "#/components/schemas/AskCitation" } },
+                        "related_people": { "type": "array", "items": { "$ref": "#/components/schemas/AskRelatedPerson" } },
+                        "related_events": { "type": "array", "items": { "$ref": "#/components/schemas/AskRelatedEvent" } }
                     }
                 }
             }

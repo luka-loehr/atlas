@@ -436,6 +436,9 @@ pub fn enforce_v1_route_policy(
         };
         return principal.require_bucket("files", needed);
     }
+    if rel == "/photos/ask" {
+        return principal.require_bucket("media", "read");
+    }
     if rel.starts_with("/search")
         || rel.starts_with("/media/search")
         || rel.starts_with("/media/similar")

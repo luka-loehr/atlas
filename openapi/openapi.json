@@ -186,6 +186,172 @@
         ],
         "type": "object"
       },
+      "AskCitation": {
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "media_type": {
+            "enum": [
+              "photo",
+              "video"
+            ],
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "score": {
+            "type": "number"
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taken_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asset_id",
+          "media_type",
+          "people",
+          "reasons",
+          "score"
+        ],
+        "type": "object"
+      },
+      "AskRelatedEvent": {
+        "properties": {
+          "asset_count": {
+            "type": "integer"
+          },
+          "cover_asset_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "start_at",
+          "end_at",
+          "asset_count",
+          "people",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "AskRelatedPerson": {
+        "properties": {
+          "first_seen": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_seen": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number"
+          },
+          "shared_assets": {
+            "type": "integer"
+          },
+          "shared_events": {
+            "type": "integer"
+          },
+          "top_places": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "shared_assets",
+          "shared_events",
+          "top_places",
+          "score"
+        ],
+        "type": "object"
+      },
       "AssetTranscript": {
         "properties": {
           "asset_id": {
@@ -464,6 +630,46 @@
           "metadata",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "PhotosAskResponse": {
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/AskCitation"
+            },
+            "type": "array"
+          },
+          "query": {
+            "type": "string"
+          },
+          "related_events": {
+            "items": {
+              "$ref": "#/components/schemas/AskRelatedEvent"
+            },
+            "type": "array"
+          },
+          "related_people": {
+            "items": {
+              "$ref": "#/components/schemas/AskRelatedPerson"
+            },
+            "type": "array"
+          },
+          "total_matches": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query",
+          "answer",
+          "total_matches",
+          "citations",
+          "related_people",
+          "related_events"
         ],
         "type": "object"
       },
@@ -2527,6 +2733,50 @@
           }
         },
         "summary": "Merge another face cluster into this person",
+        "tags": [
+          "Photos"
+        ]
+      }
+    },
+    "/v1/photos/ask": {
+      "get": {
+        "operationId": "askPhotosGet",
+        "responses": {
+          "200": {
+            "description": "PhotosAskResponse JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Grounded multi-hop natural-language query across people, places, life events, OCR, transcripts, and captions",
+        "tags": [
+          "Photos"
+        ]
+      },
+      "post": {
+        "operationId": "askPhotosPost",
+        "responses": {
+          "200": {
+            "description": "PhotosAskResponse JSON"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "summary": "Grounded multi-hop natural-language query (JSON body) across people, places, life events, OCR, transcripts, and captions",
         "tags": [
           "Photos"
         ]

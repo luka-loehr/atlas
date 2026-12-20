@@ -22,8 +22,10 @@
 //!   POST /v1/faces/hide, /v1/faces/unassign
 //!   GET  /v1/places, GET /v1/places/{id}
 //!   GET  /v1/search?q=                    people, places, albums + semantic
+//!   GET/POST /v1/photos/ask               grounded multi-hop memory & reasoning query
 
 pub mod albums;
+pub mod ask;
 pub mod assets;
 pub mod covers;
 pub mod developer;
@@ -100,6 +102,7 @@ pub fn routes() -> Router<AppState> {
         .route("/places/{id}", get(places::assets))
         .route("/search", get(search::search))
         .route("/search/warm", post(search::warm))
+        .route("/photos/ask", get(ask::ask_get).post(ask::ask_post))
         .route("/media/search", get(developer::media_search))
         .route("/media/similar/{id}", get(developer::similar_media))
         .route("/media/assets/{id}", get(developer::get_media_item))
