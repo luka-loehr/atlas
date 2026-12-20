@@ -11,7 +11,7 @@ final class DriveTransfer {
     var previewItems: [URL] = []
 
     func quickLook(_ file: DriveFile, among files: [DriveFile], client: DriveClient) {
-        run(file) { url in
+        run(file, client: client) { url in
             self.previewItems = [url]
             self.preview = url
         }
@@ -26,10 +26,11 @@ final class DriveTransfer {
                 defer { busy.remove("f\(file.id)") }
                 guard let tmp = try? await client.download(file),
                       let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { continue }
-                var dest = downloads.appendingPathComponent(file.name)
+                let safeName = DriveClient.safeFilename(file.name, fallback: file.hash)
+                var dest = downloads.appendingPathComponent(safeName)
                 var n = 2
                 while FileManager.default.fileExists(atPath: dest.path) {
-                    let base = (file.name as NSString).deletingPathExtension, ext = (file.name as NSString).pathExtension
+                    let base = (safeName as NSString).deletingPathExtension, ext = (safeName as NSString).pathExtension
                     dest = downloads.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
                     n += 1
                 }
@@ -89,13 +90,13 @@ final class DriveTransfer {
         return provider
     }
 
-    private func run(_ file: DriveFile, _ then: @escaping (URL) -> Void) {
+    private func run(_ file: DriveFile, client: DriveClient, _ then: @escaping (URL) -> Void) {
         let key = "f\(file.id)"
         guard !busy.contains(key) else { return }
         busy.insert(key)
         Task {
             defer { busy.remove(key) }
-            if let url = try? await DriveClient(host: AppModel.shared.library.host).download(file) { then(url) }
+            if let url = try? await client.download(file) { then(url) }
         }
     }
 }

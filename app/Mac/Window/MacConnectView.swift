@@ -149,7 +149,7 @@ struct MacConnectView: View {
                 Button {
                     session.enterDemoMode()
                 } label: {
-                    Label("Try Demo", systemImage: "sparkles")
+                    Label("Try Demo", systemImage: "play.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -265,13 +265,15 @@ struct MacConnectView: View {
     }
 
     private func connect() {
-        guard !address.isEmpty, !token.isEmpty else { return }
+        let cleanAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAddress.isEmpty, !cleanToken.isEmpty else { return }
         connecting = true
         error = nil
         Task {
             defer { connecting = false }
             do {
-                try await session.connect(to: address, token: token)
+                try await session.connect(to: cleanAddress, token: cleanToken)
             } catch {
                 self.error = OnboardingContent.friendlyError(for: error)
             }

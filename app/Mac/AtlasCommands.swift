@@ -96,10 +96,10 @@ struct AtlasCommands: Commands {
             Divider()
             Button("Zoom In") { withAnimation(.snappy) { window?.state.zoomIn() } }
                 .keyboardShortcut("+", modifiers: .command)
-                .disabled(window == nil || window!.state.zoom >= GridZoom.sizes.count - 1)
+                .disabled(window == nil || (window?.state.zoom ?? 0) >= GridZoom.sizes.count - 1)
             Button("Zoom Out") { withAnimation(.snappy) { window?.state.zoomOut() } }
                 .keyboardShortcut("-", modifiers: .command)
-                .disabled(window == nil || window!.state.zoom <= 0)
+                .disabled(window == nil || (window?.state.zoom ?? 0) <= 0)
             Divider()
             Button("Refresh") { window?.refresh() }
                 .keyboardShortcut("r", modifiers: .command)

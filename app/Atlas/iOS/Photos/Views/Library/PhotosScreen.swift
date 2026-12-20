@@ -105,7 +105,7 @@ struct PhotosScreen: View {
                     if library.client.isDemo {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button { showSettings = true } label: {
-                                Label("Demo", systemImage: "sparkles")
+                                Label("Demo", systemImage: "play.circle")
                                     .font(.caption.weight(.semibold))
                             }
                             .tint(OnboardingContent.oceanBlue)

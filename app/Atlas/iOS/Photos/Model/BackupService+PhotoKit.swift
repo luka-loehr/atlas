@@ -85,8 +85,21 @@ extension BackupService {
         }
     }
 
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool {
+            lock.withLock {
+                guard !done else { return false }
+                done = true
+                return true
+            }
+        }
+    }
+
     nonisolated static func localThumb(_ asset: PHAsset, side: CGFloat) async -> UIImage? {
         await withCheckedContinuation { cont in
+            let once = Once()
             let o = PHImageRequestOptions()
             o.deliveryMode = .highQualityFormat
             o.resizeMode = .fast
@@ -95,7 +108,9 @@ extension BackupService {
                                                   contentMode: .aspectFill, options: o) { img, info in
                 // degraded first images are not delivered in this mode; guard anyway
                 if (info?[PHImageResultIsDegradedKey] as? Bool) == true { return }
-                cont.resume(returning: img)
+                if once.claim() {
+                    cont.resume(returning: img)
+                }
             }
         }
     }

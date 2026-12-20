@@ -162,17 +162,29 @@ enum Keychain {
     static func read(_ key: String) -> String? {
         var query = query(key)
         query[kSecReturnData] = true
+        query[kSecMatchLimit] = kSecMatchLimitOne
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     static func write(_ key: String, _ value: String) {
-        delete(key)
-        var query = query(key)
-        query[kSecValueData] = Data(value.utf8)
-        query[kSecAttrAccessible] = accessible
-        SecItemAdd(query as CFDictionary, nil)
+        let data = Data(value.utf8)
+        let base = query(key)
+        let update: [CFString: Any] = [kSecValueData: data, kSecAttrAccessible: accessible]
+        let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = base
+            add[kSecValueData] = data
+            add[kSecAttrAccessible] = accessible
+            SecItemAdd(add as CFDictionary, nil)
+        } else if status != errSecSuccess {
+            delete(key)
+            var add = base
+            add[kSecValueData] = data
+            add[kSecAttrAccessible] = accessible
+            SecItemAdd(add as CFDictionary, nil)
+        }
     }
 
     /// Readable in the background (uploads run after the first unlock), and

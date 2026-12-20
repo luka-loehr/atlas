@@ -7,7 +7,6 @@ final class PhotoCell: UICollectionViewCell {
     #endif
 
     private let imageView = UIImageView()
-    private let dim = UIView()
     /// Videos show their length, bottom right, like Photos.
     private let duration = UILabel()
     private let checkBadge = UIImageView()
@@ -32,14 +31,6 @@ final class PhotoCell: UICollectionViewCell {
         imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(imageView)
 
-        dim.backgroundColor = UIColor.black.withAlphaComponent(0.18)
-        dim.layer.cornerRadius = 9
-        dim.layer.cornerCurve = .continuous
-        dim.frame = contentView.bounds
-        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        dim.alpha = 0
-        contentView.addSubview(dim)
-
         duration.font = .systemFont(ofSize: 13, weight: .semibold)
         duration.textColor = .white
         duration.layer.shadowColor = UIColor.black.cgColor
@@ -48,6 +39,7 @@ final class PhotoCell: UICollectionViewCell {
         duration.layer.shadowOffset = .zero
         duration.isHidden = true
         contentView.addSubview(duration)
+        checkBadge.image = PhotoCell.checkOn
         checkBadge.alpha = 0
         contentView.addSubview(checkBadge)
     }
@@ -143,10 +135,9 @@ final class PhotoCell: UICollectionViewCell {
             // Photos: the picture stays as it is; a picked one gets the blue check,
             // an unpicked one nothing
             self.duration.isHidden = !self.isVideo || picked
-            self.checkBadge.image = PhotoCell.checkOn
             self.checkBadge.alpha = selecting && picked ? 1 : 0
             self.checkBadge.transform = selecting && picked ? .identity : CGAffineTransform(scaleX: 0.5, y: 0.5)
-            self.setNeedsLayout()
+            if changed { self.setNeedsLayout() }
         }
         if animated && changed {
             UIView.animate(springDuration: entering ? 0.35 : 0.26, bounce: 0.05, options: [.allowUserInteraction, .beginFromCurrentState]) {

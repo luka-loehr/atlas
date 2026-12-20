@@ -39,7 +39,10 @@ final class PhotoCellLayer: CALayer {
             CATransaction.commit()
         }
     }
-    var image: CGImage? { imageLayer.contents.map { $0 as! CGImage } }
+    var image: CGImage? {
+        guard let raw = imageLayer.contents, CFGetTypeID(raw as CFTypeRef) == CGImage.typeID else { return nil }
+        return (raw as! CGImage)
+    }
 
     override init() {
         super.init()

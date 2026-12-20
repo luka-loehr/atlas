@@ -111,7 +111,8 @@ private func homeRegion(_ places: [PlaceSummary]) -> MapCameraPosition {
     var core: [CLLocationCoordinate2D] = []
     var sum = 0
     for p in shown where core.count < 40 {
-        core.append(p.coordinate!)
+        guard let coord = p.coordinate else { continue }
+        core.append(coord)
         sum += p.photos
         if Double(sum) >= Double(total) * 0.95 { break }
     }
@@ -431,7 +432,11 @@ private struct MapCover: View {
         }
     }
 
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 40
+        return c
+    }()
 
     private static func snapshot(_ c: CLLocationCoordinate2D, _ span: Double, _ size: CGSize,
                                  _ scheme: ColorScheme, _ key: String) async -> UIImage? {

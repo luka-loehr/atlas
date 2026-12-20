@@ -4,13 +4,42 @@ import ImageIO
 /// Decoding, always off the main thread: one bounded queue, one ImageIO
 /// pass that decodes, downsamples and orients.
 extension MediaCache {
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool {
+            lock.withLock {
+                guard !done else { return false }
+                done = true
+                return true
+            }
+        }
+    }
+
     nonisolated static func onDecodeQueue(_ priority: Operation.QueuePriority = .normal,
                                           _ work: @escaping @Sendable () -> PlatformImage?) async -> PlatformImage? {
         if Task.isCancelled { return nil }
-        return await withCheckedContinuation { cont in
-            let op = BlockOperation { cont.resume(returning: work()) }
-            op.queuePriority = priority
-            decodeQueue.addOperation(op)
+        let op = BlockOperation()
+        let once = Once()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let finish: @Sendable (PlatformImage?) -> Void = { img in
+                    if once.claim() { cont.resume(returning: img) }
+                }
+                op.addExecutionBlock { [weak op] in
+                    guard op?.isCancelled == false else { finish(nil); return }
+                    finish(work())
+                }
+                op.completionBlock = { finish(nil) }
+                op.queuePriority = priority
+                if Task.isCancelled {
+                    finish(nil)
+                } else {
+                    decodeQueue.addOperation(op)
+                }
+            }
+        } onCancel: {
+            op.cancel()
         }
     }
 

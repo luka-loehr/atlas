@@ -49,7 +49,12 @@ final class VideoCache: NSObject, @unchecked Sendable {
     /// the cache.
     func asset(id: String, remote: URL) -> AVURLAsset {
         setRemote(id, remote)
-        let asset = AVURLAsset(url: URL(string: "\(Self.scheme)://video/\(id)")!)
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        components.host = "video"
+        components.path = "/\(id)"
+        let url = components.url ?? URL(string: "\(Self.scheme)://video/item")!
+        let asset = AVURLAsset(url: url)
         asset.resourceLoader.setDelegate(self, queue: queue)
         return asset
     }
@@ -230,10 +235,13 @@ final class VideoCache: NSObject, @unchecked Sendable {
             }
             guard size >= 8 else { return }
             if type == "moov" {
-                try await fill(file, offset..<min(offset + size, length), expensive: expensive)
+                let end = offset.addingReportingOverflow(size).overflow ? length : min(offset + size, length)
+                try await fill(file, offset..<end, expensive: expensive)
                 return
             }
-            offset += size
+            let (nextOffset, overflow) = offset.addingReportingOverflow(size)
+            guard !overflow, nextOffset > offset else { return }
+            offset = nextOffset
         }
     }
 

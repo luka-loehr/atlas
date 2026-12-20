@@ -37,7 +37,7 @@ struct API: Sendable {
         return URLSession(configuration: configuration)
     }()
 
-    static let decoder: JSONDecoder = {
+    static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
@@ -48,7 +48,7 @@ struct API: Sendable {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad date \(text)"))
         }
         return decoder
-    }()
+    }
 
     // MARK: URLs
 
@@ -105,7 +105,7 @@ struct API: Sendable {
 
     func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type = T.self) async throws -> T {
         let data = try await data(for: request(url(path, query: query)))
-        return try Self.decoder.decode(T.self, from: data)
+        return try Self.makeDecoder().decode(T.self, from: data)
     }
 
     func send(_ method: String, _ path: String) async throws {

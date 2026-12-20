@@ -135,7 +135,7 @@ struct MacServerView: View {
                             .foregroundStyle(.secondary)
                     }
                 } icon: {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "play.circle.fill")
                         .foregroundStyle(OnboardingContent.oceanBlue)
                 }
             }

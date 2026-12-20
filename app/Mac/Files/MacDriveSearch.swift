@@ -45,9 +45,18 @@ struct MacDriveSearch: View {
                 .navigationSubtitle("“\(query)”")
         }
         .task(id: query) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { results = nil; return }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            results = (try? await client.search(query.trimmingCharacters(in: .whitespaces))) ?? DriveListing()
+            do {
+                let found = try await client.search(trimmed)
+                guard !Task.isCancelled else { return }
+                results = found
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { results = DriveListing() }
+            }
         }
     }
 }

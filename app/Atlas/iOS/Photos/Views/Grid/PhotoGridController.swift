@@ -93,6 +93,20 @@ final class PhotoGridController: UIViewController, UICollectionViewDataSource, U
         #endif
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func teardown() {
+        NotificationCenter.default.removeObserver(self)
+        for t in prefetchTickets.values { t.cancel() }
+        prefetchTickets = [:]
+        for op in prefetchOps.values { op.cancel() }
+        prefetchOps = [:]
+        for t in headTickets.values { t.cancel() }
+        headTickets = [:]
+    }
+
     func apply(_ grid: PhotoGrid) {
         config = grid
         MediaCache.shared.client = grid.library.client
@@ -423,6 +437,7 @@ final class PhotoGridController: UIViewController, UICollectionViewDataSource, U
         // search controller over it)
         let shown = WeakBox()
         let viewer = ViewerScreen(library: config.library, assets: assets, start: asset,
+                                  searchSnippets: config.searchSnippets,
                                   onClose: { shown.controller?.dismiss(animated: true) },
                                   onPage: { [weak self] in self?.viewerAssetID = $0.id })
             // the viewer's chrome is monochrome, like Photos; the rest of the app is system blue

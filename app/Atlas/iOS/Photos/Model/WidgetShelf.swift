@@ -58,7 +58,7 @@ final class WidgetShelf {
                 var info = WidgetData.AlbumInfo(id: album.id, title: album.title, count: album.count, cover: nil)
                 if let cover = album.cover {
                     let name = "c-\(cover).jpg"
-                    if await stage(cover, as: name, in: folder, kind: .thumb, pixels: Self.coverPixels, priority: .background) {
+                    if await stage(cover, as: name, in: folder, client: client, kind: .thumb, pixels: Self.coverPixels, priority: .background) {
                         info.cover = name
                     }
                 }
@@ -81,7 +81,7 @@ final class WidgetShelf {
                 // the first few over any network, so a new widget fills at
                 // once; the rest when the phone is on Wi-Fi
                 let priority: MediaFetch.Priority = set.count < 6 ? .near : .background
-                if await stage(asset.id, as: name, in: folder, kind: .preview, pixels: Self.photoPixels, priority: priority) {
+                if await stage(asset.id, as: name, in: folder, client: client, kind: .preview, pixels: Self.photoPixels, priority: priority) {
                     set.append(.init(id: asset.id, file: name, taken: asset.takenAt))
                 }
             }
@@ -136,10 +136,10 @@ final class WidgetShelf {
     /// Writes `id`'s image (from the media cache, downloaded there first if
     /// needed) as a JPEG of `pixels` on its short side. True when the file
     /// is in place.
-    private func stage(_ id: String, as name: String, in folder: URL, kind: MediaStore.Kind,
+    private func stage(_ id: String, as name: String, in folder: URL, client: PhotoClient, kind: MediaStore.Kind,
                        pixels: CGFloat, priority: MediaFetch.Priority) async -> Bool {
         let dest = folder.appendingPathComponent(name)
-        guard let url = MediaCache.shared.client.thumbURL(id, kind == .thumb ? 512 : 2048) else { return false }
+        guard let url = client.thumbURL(id, kind == .thumb ? 512 : 2048) else { return false }
         return await Task.detached(priority: .utility) {
             if FileManager.default.fileExists(atPath: dest.path) { return true }
             guard let source = try? await MediaFetch.shared.file(.init(kind, id), from: url, priority: priority) else { return false }

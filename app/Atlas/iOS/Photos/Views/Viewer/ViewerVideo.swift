@@ -200,7 +200,7 @@ struct ViewerVideo: View {
                                             queue: .main) { [weak p] t in
             MainActor.assumeIsolated {
                 guard let p else { return }
-                if !scrubbing { current = t.seconds }
+                if !scrubbing, t.seconds.isFinite { current = t.seconds }
                 if duration <= 0, let d = p.currentItem?.duration.seconds,
                    d.isFinite, d > 0 { duration = d }
             }

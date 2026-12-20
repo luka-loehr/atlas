@@ -75,16 +75,23 @@ struct DriveClient: Sendable {
 
     var isDemo: Bool { DemoStore.isDemoHost(host) }
 
-    private static let decoder: JSONDecoder = {
+    private static func makeDecoder() -> JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
-    }()
+    }
 
-    private func url(_ path: String) -> URL? { URL(string: "\(host)/v1/drive\(path)") }
+    private func url(_ path: String, query: [URLQueryItem] = []) -> URL? {
+        guard let base = URL(string: "\(host)/v1/drive\(path)") else { return nil }
+        guard !query.isEmpty, var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return base
+        }
+        components.queryItems = query
+        return components.url ?? base
+    }
 
-    private func get<T: Decodable>(_ path: String) async throws -> T {
-        guard let url = url(path) else { throw URLError(.badURL) }
+    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        guard let url = url(path, query: query) else { throw URLError(.badURL) }
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         AtlasAuth.apply(to: &req)
@@ -92,7 +99,7 @@ struct DriveClient: Sendable {
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
-        return try Self.decoder.decode(T.self, from: data)
+        return try Self.makeDecoder().decode(T.self, from: data)
     }
 
     /// Send a JSON body; nil values are dropped (the server treats absent as root/null).
@@ -119,8 +126,7 @@ struct DriveClient: Sendable {
 
     func search(_ q: String) async throws -> DriveListing {
         if isDemo { return DemoStore.shared.driveSearch(q) }
-        let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(.init(charactersIn: "&+="))) ?? q
-        return try await get("/search?q=\(enc)")
+        return try await get("/search", query: [URLQueryItem(name: "q", value: q)])
     }
 
     func trash() async throws -> [DriveFile] {
@@ -205,13 +211,21 @@ struct DriveClient: Sendable {
         return url("/blobs/\(f.hash)/\(n)")
     }
 
+    /// Sanitizes a server-provided filename so it can never traverse outside its target directory.
+    static func safeFilename(_ name: String, fallback: String) -> String {
+        let last = (name as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if last.isEmpty || last == "." || last == ".." { return fallback }
+        return last
+    }
+
     /// Download into a per-hash temp dir named with the display name (QuickLook
     /// picks type + title from it). Cached by hash — a re-tap is instant.
     func download(_ f: DriveFile) async throws -> URL {
         if isDemo { return try DemoStore.shared.driveDownload(f) }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("drive-\(f.hash)", isDirectory: true)
-        let dest = dir.appendingPathComponent(f.name)
+        let dest = dir.appendingPathComponent(Self.safeFilename(f.name, fallback: f.hash))
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
         guard let url = blobURL(f) else { throw URLError(.badURL) }
         let (tmp, resp) = try await URLSession.shared.download(for: AtlasAuth.request(url, timeoutInterval: 600))

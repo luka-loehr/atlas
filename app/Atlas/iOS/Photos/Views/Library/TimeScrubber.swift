@@ -31,7 +31,7 @@ struct TimeScrubber: View {
 
     var body: some View {
         GeometryReader { geo in
-            let h = geo.size.height
+            let h = max(geo.size.height, 44)
             let f = dragging ? dragFrac : frac(current)
             let handleY = clamp(f * h, 22, h - 22)
             ZStack(alignment: .topTrailing) {
@@ -97,7 +97,7 @@ struct TimeScrubber: View {
                     withAnimation(.snappy(duration: 0.2)) { dragging = true }
                     UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
                 }
-                dragFrac = clamp(v.location.y / h, 0, 1)
+                dragFrac = clamp(v.location.y / max(h, 1), 0, 1)
                 let m = month(at: dragFrac)
                 if m.key != lastMonth {
                     lastMonth = m.key

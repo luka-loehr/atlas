@@ -34,12 +34,17 @@ private struct ThumbInner: View {
         .clipped()
         .contentShape(Rectangle())
         .task(id: url) {
-            guard let url else { return }
+            guard let url else {
+                if image != nil { image = nil }
+                return
+            }
             if let c = MediaCache.shared.cached(url, maxPixel: maxPixel) {
                 if image !== c { image = c }
                 return
             }
-            image = await MediaCache.shared.load(url, maxPixel: maxPixel)
+            image = nil
+            let loaded = await MediaCache.shared.load(url, maxPixel: maxPixel)
+            if !Task.isCancelled { image = loaded }
         }
     }
 }

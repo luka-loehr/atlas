@@ -7,8 +7,6 @@ extension PhotoClient {
 
     // MARK: - Wire helpers
 
-    private static let mutationEncoder = JSONEncoder()
-
     /// JSON request body: `{"ids":[...]}` and, when set, `"value":Bool`.
     /// `value == nil` is omitted (synthesized `encodeIfPresent`).
     private struct IDsBody: Encodable {
@@ -31,7 +29,7 @@ extension PhotoClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         AtlasAuth.apply(to: &req)
-        req.httpBody = try Self.mutationEncoder.encode(body)
+        req.httpBody = try JSONEncoder().encode(body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
