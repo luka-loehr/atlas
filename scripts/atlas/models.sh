@@ -28,12 +28,17 @@ PATCH="$PWD/llama-server-video-frames.patch"
 BUILD="${ATLAS_BUILD_DIR:-$HOME/build}/llama.cpp"
 SERVER=/usr/local/lib/atlas/llama-server
 TMP_DIRS=()
-trap 'rm -rf "${TMP_DIRS[@]}"' EXIT
+cleanup() {
+  if [ "${#TMP_DIRS[@]}" -gt 0 ]; then
+    rm -rf -- "${TMP_DIRS[@]}"
+  fi
+}
+trap cleanup EXIT
 mktemp_dir() {
   local d
   d="$(mktemp -d)"
   TMP_DIRS+=("$d")
-  printf '%s' "$d"
+  printf -v "$1" '%s' "$d"
 }
 
 # ---- llama.cpp server ------------------------------------------------------
@@ -77,7 +82,7 @@ fetch "$HF/mmproj-WeMM-Embedding-2B-BF16.gguf" "$MODELS/wemm-embedding/mmproj.gg
 # ---- face models -----------------------------------------------------------
 if [ ! -s "$MODELS/buffalo_l/det_10g.onnx" ] || [ ! -s "$MODELS/buffalo_l/w600k_r50.onnx" ]; then
   mkdir -p "$MODELS/buffalo_l"
-  tmp="$(mktemp_dir)"
+  mktemp_dir tmp
   echo "downloading buffalo_l ..."
   curl -fL --retry 5 -o "$tmp/buffalo_l.zip" \
     https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
@@ -125,7 +130,7 @@ if [ ! -s "$MODELS/rfdetr/large.onnx" ]; then
   "$TOOLS/bin/pip" install --quiet torch torchvision --index-url https://download.pytorch.org/whl/cpu
   "$TOOLS/bin/pip" install --quiet "rfdetr==$RFDETR_VERSION" onnx
   mkdir -p "$MODELS/rfdetr"
-  work="$(mktemp_dir)"
+  mktemp_dir work
   (cd "$work" && "$TOOLS/bin/python" -c 'from rfdetr import RFDETRLarge; RFDETRLarge().export(output_dir=".")' >/dev/null)
   mv "$work/rfdetr-large.onnx" "$MODELS/rfdetr/large.onnx"
   rm -rf "$work"
@@ -136,7 +141,7 @@ ORT_VERSION=1.31.1
 ORT=/usr/local/lib/atlas/onnxruntime
 if [ "$(cat "$ORT/.version" 2>/dev/null)" != "$ORT_VERSION" ]; then
   echo "installing ONNX Runtime $ORT_VERSION with CUDA ..."
-  tmp="$(mktemp_dir)"
+  mktemp_dir tmp
   python3 -m venv "$tmp/venv"
   "$tmp/venv/bin/pip" install --quiet --target "$tmp/ort" "onnxruntime-gpu[cuda,cudnn]==$ORT_VERSION"
   echo "$ORT_VERSION" > "$tmp/ort/.version"
