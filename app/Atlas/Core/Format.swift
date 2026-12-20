@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 extension Int64 {
     var fileSize: String { ByteCountFormatter.string(fromByteCount: self, countStyle: .file) }
@@ -25,20 +26,23 @@ enum VideoLength {
 
 /// Days as the Library header names them, like Photos: "28 September
 /// 2026" for one day, "26–28 Sept 2026" for several.
-@MainActor
 enum DayRange {
+    private static let lock = Mutex(())
+
     static func text(_ a: Date, _ b: Date) -> String {
-        if Calendar.current.isDate(a, inSameDayAs: b) { return day.string(from: a) }
-        return range.string(from: min(a, b), to: max(a, b))
+        lock.withLock { _ in
+            if Calendar.current.isDate(a, inSameDayAs: b) { return day.string(from: a) }
+            return range.string(from: min(a, b), to: max(a, b))
+        }
     }
 
-    private static let range: DateIntervalFormatter = {
+    private nonisolated(unsafe) static let range: DateIntervalFormatter = {
         let f = DateIntervalFormatter()
         f.locale = Locale(identifier: "en_GB")
         f.dateTemplate = "dMMMyyyy"
         return f
     }()
-    private static let day: DateFormatter = {
+    private nonisolated(unsafe) static let day: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_GB")
         f.setLocalizedDateFormatFromTemplate("dMMMMyyyy")
