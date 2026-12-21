@@ -72,8 +72,17 @@ pub async fn create(State(app): State<AppState>, Json(b): Json<Title>) -> ApiRes
             &[&title],
         )
         .await?;
+    let id: i64 = row.get(0);
     crate::photos::search::invalidate_lexicon().await;
-    Ok(Json(json!({ "id": row.get::<_, i64>(0), "title": title })))
+    app.webhooks.emit_photos(
+        "album.updated",
+        json!({
+            "album_id": id,
+            "action": "create",
+            "title": title,
+        }),
+    );
+    Ok(Json(json!({ "id": id, "title": title })))
 }
 
 pub async fn assets(
@@ -128,6 +137,14 @@ pub async fn rename(
     }
     follow(&app, id).await;
     crate::photos::search::invalidate_lexicon().await;
+    app.webhooks.emit_photos(
+        "album.updated",
+        json!({
+            "album_id": id,
+            "action": "rename",
+            "title": title,
+        }),
+    );
     Ok(Json(json!({ "id": id, "title": title })))
 }
 
@@ -142,6 +159,13 @@ pub async fn remove(State(app): State<AppState>, Path(id): Path<i64>) -> ApiResu
         .await?;
     if n > 0 {
         crate::photos::search::invalidate_lexicon().await;
+        app.webhooks.emit_photos(
+            "album.updated",
+            json!({
+                "album_id": id,
+                "action": "remove",
+            }),
+        );
     }
     Ok(Json(json!({ "deleted": n })))
 }
@@ -170,6 +194,17 @@ pub async fn add_assets(
         )
         .await?;
     follow(&app, id).await;
+    if n > 0 {
+        app.webhooks.emit_photos(
+            "album.updated",
+            json!({
+                "album_id": id,
+                "action": "add_assets",
+                "asset_ids": b.ids,
+                "added": n,
+            }),
+        );
+    }
     Ok(Json(json!({ "added": n })))
 }
 
@@ -189,6 +224,17 @@ pub async fn remove_assets(
         )
         .await?;
     follow(&app, id).await;
+    if n > 0 {
+        app.webhooks.emit_photos(
+            "album.updated",
+            json!({
+                "album_id": id,
+                "action": "remove_assets",
+                "asset_ids": b.ids,
+                "removed": n,
+            }),
+        );
+    }
     Ok(Json(json!({ "removed": n })))
 }
 

@@ -167,12 +167,14 @@ async fn spawn_test_server() -> Option<TestHarness> {
         default_key_rps: 200,
         default_key_burst: 400,
         sso: None,
+        bots_webhooks: None,
     };
 
     let app: AppState = Arc::new(App {
         iam: iam::IamState::default(),
         ml: photos::search::Ml::new(&cfg),
         metrics: system::metrics::Sampler::start(&cfg),
+        webhooks: atlas_server::webhooks::WebhookEmitter::default(),
         timeline: photos::timeline::Cache::default(),
         jobs_wake: tokio::sync::Notify::new(),
         pool: pool.clone(),

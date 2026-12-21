@@ -122,6 +122,21 @@ async fn store_upload(
     if let Some(old) = orphan {
         collect_blobs(app, &[old]).await?;
     }
+    let event = if replaced {
+        "file.updated"
+    } else {
+        "file.created"
+    };
+    app.webhooks.emit_files(
+        event,
+        json!({
+            "file_id": id,
+            "name": name,
+            "folder_id": folder,
+            "size_bytes": size,
+            "mime": mime,
+        }),
+    );
     Ok(Json(
         json!({ "id": id, "hash": hash, "replaced": replaced }),
     ))

@@ -141,15 +141,27 @@ pub(super) async fn file_rename(
     Json(b): Json<Rename>,
 ) -> ApiResult<Json<Value>> {
     let name = clean_name(&b.name)?;
+    let mime = mime_for(name);
     let c = app.pool.get().await?;
     let n = c
         .execute(
             "UPDATE drive_files SET name = $2, mime = $3 WHERE id = $1",
-            &[&id, &name, &mime_for(name)],
+            &[&id, &name, &mime],
         )
         .await?;
     drop(c);
     crate::storage::bridge::sync_drive_file_to_objects(&app, id).await?;
+    if n > 0 {
+        app.webhooks.emit_files(
+            "file.updated",
+            json!({
+                "file_id": id,
+                "action": "rename",
+                "name": name,
+                "mime": mime,
+            }),
+        );
+    }
     Ok(Json(json!({ "updated": n })))
 }
 
@@ -230,6 +242,18 @@ pub(super) async fn mv(State(app): State<AppState>, Json(b): Json<Move>) -> ApiR
     }
     drop(c);
     crate::storage::bridge::resync_drive_ids(&app, &affected).await?;
+    if moved > 0 {
+        for file_id in &affected {
+            app.webhooks.emit_files(
+                "file.updated",
+                json!({
+                    "file_id": file_id,
+                    "action": "move",
+                    "folder_id": b.to,
+                }),
+            );
+        }
+    }
     Ok(Json(json!({ "moved": moved })))
 }
 

@@ -19,6 +19,7 @@ pub mod storage;
 pub mod system;
 pub mod upload;
 pub mod util;
+pub mod webhooks;
 
 use std::sync::Arc;
 
@@ -40,6 +41,8 @@ pub struct App {
     pub timeline: photos::timeline::Cache,
     pub ml: photos::search::Ml,
     pub metrics: system::metrics::Sampler,
+    /// Outbound Bots Modular Connector webhook emitter (no-op when disabled).
+    pub webhooks: webhooks::WebhookEmitter,
     /// Poked whenever jobs are enqueued, so idle workers start at once.
     pub jobs_wake: tokio::sync::Notify,
 }

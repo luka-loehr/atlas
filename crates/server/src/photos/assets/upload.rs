@@ -137,6 +137,15 @@ async fn store_upload(app: &App, headers: &HeaderMap, received: &Received) -> Ap
             taken,
         )
         .await?;
+        app.webhooks.emit_photos(
+            "photo.uploaded",
+            json!({
+                "asset_id": id,
+                "media_type": kind,
+                "filename": name,
+                "size_bytes": received.size as i64,
+            }),
+        );
     }
     Ok(inserted > 0)
 }

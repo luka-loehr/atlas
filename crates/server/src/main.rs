@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use atlas_server::{
-    App, AppState, Config, build_router, drive, iam, import, jobs, photos, share, system,
+    App, AppState, Config, build_router, drive, iam, import, jobs, photos, share, system, webhooks,
 };
 use clap::{Parser, Subcommand};
 use deadpool_postgres::Pool;
@@ -105,6 +105,7 @@ async fn serve(pool: Pool) -> Result<()> {
         iam: iam::IamState::new(&cfg),
         ml: photos::search::Ml::new(&cfg),
         metrics: system::metrics::Sampler::start(&cfg),
+        webhooks: webhooks::WebhookEmitter::new(cfg.bots_webhooks.as_ref()),
         timeline: photos::timeline::Cache::default(),
         jobs_wake: tokio::sync::Notify::new(),
         pool,

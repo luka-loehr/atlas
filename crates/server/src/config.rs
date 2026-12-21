@@ -53,6 +53,10 @@ pub struct Config {
     /// Optional EdDSA JWT SSO config (`ATLAS_SSO_JWKS_URL`, `ATLAS_SSO_ISSUER`,
     /// `ATLAS_SSO_AUDIENCE`, `ATLAS_SSO_ALLOWED_SUBS`). Disabled unless all are set.
     pub sso: Option<SsoConfig>,
+    /// Optional outbound Bots Modular Connector webhook config
+    /// (`ATLAS_BOTS_EVENTS_URL`, `ATLAS_BOTS_PUSH_SECRET`, `ATLAS_BOTS_ACCOUNT_ID`).
+    /// Disabled cleanly when push secret or account id is unset/empty.
+    pub bots_webhooks: Option<BotsWebhookConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +66,25 @@ pub struct SsoConfig {
     pub audience: String,
     pub allowed_subs: Vec<String>,
 }
+
+#[derive(Clone)]
+pub struct BotsWebhookConfig {
+    pub events_base_url: String,
+    pub push_secret: String,
+    pub account_id: String,
+}
+
+impl std::fmt::Debug for BotsWebhookConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BotsWebhookConfig")
+            .field("events_base_url", &self.events_base_url)
+            .field("push_secret", &"[REDACTED]")
+            .field("account_id", &self.account_id)
+            .finish()
+    }
+}
+
+pub const DEFAULT_BOTS_EVENTS_URL: &str = "https://bots.lukaloehr.com/v1/connectors/events";
 
 impl Config {
     /// `serving` requires the token; the import and backfill commands talk to
@@ -119,6 +142,7 @@ impl Config {
                 .filter(|&v| v > 0)
                 .unwrap_or(400),
             sso: sso_from_env(),
+            bots_webhooks: bots_webhooks_from_env(),
         })
     }
 
@@ -211,5 +235,30 @@ fn sso_from_env() -> Option<SsoConfig> {
         issuer,
         audience,
         allowed_subs,
+    })
+}
+
+fn bots_webhooks_from_env() -> Option<BotsWebhookConfig> {
+    let push_secret = env("ATLAS_BOTS_PUSH_SECRET")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())?;
+    let account_id = env("ATLAS_BOTS_ACCOUNT_ID")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            env("ATLAS_SSO_ALLOWED_SUBS")
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .find(|s| !s.is_empty())
+        })?;
+    let events_base_url = env("ATLAS_BOTS_EVENTS_URL")
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_BOTS_EVENTS_URL.to_string());
+    Some(BotsWebhookConfig {
+        events_base_url,
+        push_secret,
+        account_id,
     })
 }
