@@ -125,13 +125,14 @@ elif [ "$http_code" = "413" ]; then
   cursor=0
   limit=$PAGE_LIMIT
   page_num=0
+  restarts=0
   while :; do
     page_num=$((page_num + 1))
     [ "$page_num" -le 10000 ] || die "pagination exceeded 10000 pages"
     page_tag=$(printf '%06d' "$page_num")
     page_file="$work/page-$page_tag.gz.part"
     page_hdr="$work/page-$page_tag.hdr.part"
-    tries=0
+    restart_needed=0
     while :; do
       pcode=$(fetch_url "$URL/archive?after_sync_seq=$cursor&limit=$limit" "$page_hdr" "$page_file")
       if [ "$pcode" = "200" ]; then
@@ -140,15 +141,21 @@ elif [ "$http_code" = "413" ]; then
         limit=$((limit / 2))
         [ "$limit" -ge 100 ] || limit=100
         continue
-      elif [ "$pcode" = "409" ] && [ "$tries" -lt 4 ]; then
-        tries=$((tries + 1))
+      elif [ "$pcode" = "409" ] && [ "$restarts" -lt 3 ]; then
+        restarts=$((restarts + 1))
+        echo "agentbrain-backup: archive changed at after_sync_seq=$cursor (HTTP 409), restarting from sequence 0 (attempt $restarts/3)" >&2
+        rm -f "$work"/page-*.part
+        cursor=0
+        page_num=0
+        restart_needed=1
         sleep 2
-        continue
+        break
       else
         msg=$(error_snippet "$page_file")
         die "paginated download failed at after_sync_seq=$cursor limit=$limit (HTTP $pcode${msg:+: $msg})"
       fi
     done
+    [ "$restart_needed" -eq 0 ] || continue
 
     pwant=$(header_from "$page_hdr" x-agentbrain-sha256)
     pgot=$(sha256sum "$page_file" | cut -d' ' -f1)
