@@ -26,6 +26,7 @@ pub fn mime_for(name: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "heic" => "image/heic",
+        "jxl" => "image/jxl",
         "svg" => "image/svg+xml",
         "mp3" => "audio/mpeg",
         "m4a" | "aac" => "audio/mp4",
@@ -189,8 +190,19 @@ mod tests {
     fn script_capable_types_never_render_inline() {
         assert!(inline_safe(mime_for("scan.pdf")));
         assert!(inline_safe(mime_for("photo.JPG")));
+        assert!(inline_safe(mime_for("photo.jxl")));
+        assert!(inline_safe(mime_for("PHOTO.JXL")));
         assert!(!inline_safe(mime_for("page.html")));
         assert!(!inline_safe(mime_for("logo.svg")));
         assert!(!inline_safe(mime_for("feed.xml")));
+    }
+
+    #[test]
+    fn jxl_mime_handles_case_and_unsupported_extensions() {
+        assert_eq!(mime_for("photo.jxl"), "image/jxl");
+        assert_eq!(mime_for("IMG_0001.JXL"), "image/jxl");
+        assert_eq!(mime_for("image.jxl2"), "application/octet-stream");
+        assert_eq!(mime_for("archive.unknown"), "application/octet-stream");
+        assert_eq!(mime_for("noext"), "application/octet-stream");
     }
 }

@@ -15,8 +15,8 @@ use crate::sanitize::{format_bytes, format_i64_bytes, sanitize_for_tty};
 use crate::{DIM, GREEN, RESET};
 
 const MEDIA_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff", "avif", "dng",
-    "raw", "cr2", "nef", "arw", "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp",
+    "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tif", "tiff", "avif", "jxl",
+    "dng", "raw", "cr2", "nef", "arw", "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp",
 ];
 
 #[derive(Parser)]
@@ -394,9 +394,13 @@ mod tests {
     #[test]
     fn recognizes_media_extensions() {
         assert!(is_media_file(Path::new("IMG_0001.HEIC")));
+        assert!(is_media_file(Path::new("photo.jxl")));
+        assert!(is_media_file(Path::new("IMG_0002.JXL")));
         assert!(is_media_file(Path::new("vacation.jpg")));
         assert!(is_media_file(Path::new("clip.MOV")));
+        assert!(!is_media_file(Path::new("image.jxl2")));
         assert!(!is_media_file(Path::new("notes.txt")));
         assert!(!is_media_file(Path::new("archive.zip")));
+        assert!(!is_media_file(Path::new("noext")));
     }
 }

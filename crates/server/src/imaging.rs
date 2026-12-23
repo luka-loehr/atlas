@@ -172,6 +172,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jxl_preview_from_legacy_bin() -> Result<()> {
+        use std::process::Command;
+        if !Command::new("ffmpeg")
+            .args(["-v", "error", "-encoders"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libjxl"))
+        {
+            return Ok(());
+        }
+        let dir = std::env::temp_dir().join(crate::util::temp_name("jxl-preview"));
+        std::fs::create_dir(&dir)?;
+        let original = dir.join("original.bin");
+        let grid = dir.join("grid.webp");
+        let screen = dir.join("screen.webp");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=1024x512",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "libjxl",
+                "-f",
+                "image2pipe",
+            ])
+            .arg(&original)
+            .status()?;
+        assert!(status.success());
+        let thumbs = write_thumbs(&decode(&original)?, &grid, &screen)?;
+        assert_eq!((thumbs.width, thumbs.height), (1024, 512));
+        assert!(!thumbs.thumbhash.is_empty());
+        assert_eq!(image::image_dimensions(&grid)?, (512, 256));
+        assert_eq!(image::image_dimensions(&screen)?, (1024, 512));
+        assert_eq!(
+            decode_bytes(&make_tile(&screen)?)?.rgb.dimensions(),
+            (TILE, TILE)
+        );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn icc_wrap_produces_a_valid_extended_webp() {
         let img = RgbImage::from_fn(64, 40, |x, y| image::Rgb([x as u8 * 3, y as u8 * 5, 90]));
         let profile = vec![7u8; 33]; // odd length exercises the padding byte

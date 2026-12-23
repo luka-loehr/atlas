@@ -131,6 +131,7 @@ pub(super) fn mime_of(name: &str) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("png") => "image/png",
         Some("heic" | "heif") => "image/heic",
+        Some("jxl") => "image/jxl",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         Some("dng") => "image/x-adobe-dng",
@@ -218,7 +219,11 @@ mod tests {
     #[test]
     fn original_types() {
         assert_eq!(mime_of("IMG_1.HEIC"), "image/heic");
+        assert_eq!(mime_of("photo.jxl"), "image/jxl");
+        assert_eq!(mime_of("IMG_1.JXL"), "image/jxl");
         assert_eq!(mime_of("clip.mov"), "video/quicktime");
+        assert_eq!(mime_of("image.jxl2"), "application/octet-stream");
+        assert_eq!(mime_of("archive.unknown"), "application/octet-stream");
         assert_eq!(mime_of("noext"), "application/octet-stream");
     }
 }

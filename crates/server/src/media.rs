@@ -88,3 +88,42 @@ pub fn accepts_gzip(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("gzip"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn immutable_file_serves_jxl_and_fallback_content_types() {
+        let dir = std::env::temp_dir().join(util::temp_name("media-jxl-mime"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cases = [
+            ("photo.jxl", "image/jxl"),
+            ("IMG_0001.JXL", "image/jxl"),
+            ("fallback.unknownext", "application/octet-stream"),
+        ];
+        for (name, expected_mime) in cases {
+            let path = dir.join(name);
+            std::fs::write(&path, b"synthetic").unwrap();
+            let resp = immutable_file(path, HeaderMap::new()).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{name}");
+            assert_eq!(
+                resp.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_mime),
+                "{name}"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(header::X_CONTENT_TYPE_OPTIONS)
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff"),
+                "{name}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "3gp", "avi", "mkv", "webm", "mts"];
 pub const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff", "dng", "avif",
+    "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff", "dng", "avif", "jxl",
 ];
 
 /// A content id: lowercase-hex SHA-256, nothing else. Ids go into paths.
@@ -150,9 +150,12 @@ mod tests {
     #[test]
     fn uploads_never_keep_a_script_extension() {
         assert_eq!(media_ext("IMG_0001.HEIC"), "heic");
+        assert_eq!(media_ext("photo.jxl"), "jxl");
+        assert_eq!(media_ext("IMG_0002.JXL"), "jxl");
         assert_eq!(media_ext("clip.MOV"), "mov");
         assert_eq!(media_ext("page.html"), "bin");
         assert_eq!(media_ext("logo.svg"), "bin");
+        assert_eq!(media_ext("image.jxl2"), "bin");
         assert_eq!(media_ext("noext"), "bin");
     }
 

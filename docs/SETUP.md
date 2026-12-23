@@ -111,6 +111,8 @@ sudo apt-get install -y build-essential cmake pkg-config \
      ffmpeg poppler-utils libheif-dev libheif-plugin-libde265 nftables
 ```
 
+JPEG XL previews require FFmpeg with the `libjxl` decoder and `jpegxl_pipe` demuxer.
+
 `ffmpeg` makes video posters and streaming renditions, `poppler-utils` reads
 PDF text and renders PDF previews for the drive, and libheif decodes the HEIC
 photos an iPhone takes. The server needs libheif 1.21 or later, which Ubuntu ships from

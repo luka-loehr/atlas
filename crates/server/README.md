@@ -78,7 +78,10 @@ The full list with one line each sits at the top of
   `GET /v1/system/services`) and starts over when its input is fixed.
 - **Imaging** ([`imaging.rs`](src/imaging.rs)). JPEG, PNG, WebP and HEIC are
   decoded in process, resized with SIMD, and written as WebP with the source's
-  color profile kept, so wide-gamut photos stay wide-gamut.
+  color profile kept, so wide-gamut photos stay wide-gamut. JPEG XL previews use
+  FFmpeg with libjxl. Atlas recognizes the signature even on older uploads
+  stored as .bin. It decodes the first frame with a 60-second timeout and
+  a 64 MiB limit on the intermediate PNG. Originals stay unchanged.
 
 ## Configuration
 
@@ -103,7 +106,7 @@ documented where it is read, in [`config.rs`](src/config.rs).
 | `ATLAS_REPO_DIR` | `~/atlas` | checkout whose commits feed the activity heatmap |
 | `ATLAS_SHARE_URL`, `ATLAS_SHARE_TOKEN` | unset | the atlas-share Worker; `atlas share setup` writes both |
 
-External tools the workers call: `ffmpeg`/`ffprobe` (video), `pdftoppm` and
+External tools the workers call: `ffmpeg`/`ffprobe` (video and JPEG XL), `pdftoppm` and
 `pdftotext` (drive previews and text).
 
 ## Development
