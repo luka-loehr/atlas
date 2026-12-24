@@ -1595,7 +1595,8 @@ final class DemoRenderer: @unchecked Sendable {
 
     private func renderPhoto(id: String, width: Int, height: Int) -> CGImage? {
         let style = DemoStore.shared.photo(id: id)?.scene ?? .coastSunset(hueShift: 0)
-        let seed = id.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let rawSeed = id.unicodeScalars.reduce(UInt64(0)) { ($0 &* 31) &+ UInt64($1.value) }
+        let seed = Int(rawSeed % 1_000_000)
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -1882,9 +1883,10 @@ final class DemoRenderer: @unchecked Sendable {
     }
 
     private func drawStars(_ ctx: CGContext, width w: CGFloat, height h: CGFloat, count: Int, seed: Int) {
+        let s = abs(seed % 1_000_000)
         for i in 0..<count {
-            let rx = CGFloat(((i * 97 + seed * 13) % 997)) / 997.0
-            let ry = 0.42 + 0.56 * CGFloat(((i * 53 + seed * 29) % 991)) / 991.0
+            let rx = CGFloat(((i &* 97 &+ s &* 13) % 997)) / 997.0
+            let ry = 0.42 + 0.56 * CGFloat(((i &* 53 &+ s &* 29) % 991)) / 991.0
             let r = max(1.0, w * (i % 5 == 0 ? 0.004 : 0.0022))
             ctx.setFillColor(rgba(1, 1, 1, i % 3 == 0 ? 0.85 : 0.45))
             ctx.fillEllipse(in: CGRect(x: rx * w, y: ry * h, width: r, height: r))
@@ -1893,9 +1895,10 @@ final class DemoRenderer: @unchecked Sendable {
 
     private func drawBokeh(_ ctx: CGContext, width w: CGFloat, height h: CGFloat,
                            count: Int, seed: Int, palette: [CGColor]) {
+        let s = abs(seed % 1_000_000)
         for i in 0..<count {
-            let rx = CGFloat(((i * 83 + seed * 17) % 887)) / 887.0
-            let ry = CGFloat(((i * 61 + seed * 31) % 881)) / 881.0
+            let rx = CGFloat(((i &* 83 &+ s &* 17) % 887)) / 887.0
+            let ry = CGFloat(((i &* 61 &+ s &* 31) % 881)) / 881.0
             let r = min(w, h) * (0.04 + CGFloat(i % 4) * 0.025)
             ctx.setFillColor(palette[i % palette.count])
             ctx.fillEllipse(in: CGRect(x: rx * w - r, y: ry * h - r, width: r * 2, height: r * 2))
