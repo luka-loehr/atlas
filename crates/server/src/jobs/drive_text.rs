@@ -26,6 +26,19 @@ const TEXT_EXTS: &[&str] = &[
 static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
+fn is_extractable(name: &str) -> bool {
+    let ext = util::lower_ext(name);
+    TEXT_EXTS.contains(&ext.as_str()) || matches!(ext.as_str(), "pdf" | "docx" | "pptx" | "xlsx")
+}
+
+/// Validates the stored blob hash before deciding whether the file needs
+/// blocking text extraction, so malformed hashes are never silently accepted
+/// on non-extractable extensions.
+fn should_extract(name: &str, hash: &str) -> Result<bool> {
+    anyhow::ensure!(util::is_content_id(hash), "malformed blob hash");
+    Ok(is_extractable(name))
+}
+
 pub async fn run(app: &AppState, file_id: &str) -> Result<()> {
     let id: i64 = file_id.parse().context("drive_text owner is a file id")?;
     let c = app.pool.get().await?;
@@ -36,8 +49,15 @@ pub async fn run(app: &AppState, file_id: &str) -> Result<()> {
         return Ok(()); // deleted in the meantime
     };
     let (name, hash): (String, String) = (row.get(0), row.get(1));
+    if !should_extract(&name, &hash)? {
+        c.execute(
+            "UPDATE drive_files SET text = '' WHERE id = $1 AND hash = $2",
+            &[&id, &hash],
+        )
+        .await?;
+        return Ok(());
+    }
     drop(c);
-    anyhow::ensure!(util::is_content_id(&hash), "malformed blob hash");
 
     let blob = app.cfg.blobs_dir().join(&hash);
     let text = tokio::task::spawn_blocking(move || {
@@ -152,5 +172,48 @@ mod tests {
         let text = extract(&pptx, "deck.pptx").unwrap();
         std::fs::remove_file(&pptx).unwrap();
         assert_eq!(SPACES.replace_all(&text, " ").trim(), "first second");
+    }
+
+    #[test]
+    fn extractable_extension_filter_matches_supported_formats() {
+        for ext in TEXT_EXTS
+            .iter()
+            .copied()
+            .chain(["pdf", "docx", "pptx", "xlsx"])
+        {
+            assert!(is_extractable(&format!("file.{ext}")), "lower .{ext}");
+            assert!(
+                is_extractable(&format!("FILE.{}", ext.to_ascii_uppercase())),
+                "upper .{ext}"
+            );
+        }
+        for name in [
+            "archive.zip",
+            "clip.MP4",
+            "photo.jpg",
+            "image.PNG",
+            "audio.m4a",
+            "vector.svg",
+            "README",
+            "trailing.",
+        ] {
+            assert!(!is_extractable(name), "expected non-extractable: {name}");
+        }
+    }
+
+    #[test]
+    fn malformed_hash_is_rejected_before_non_extractable_short_circuit() {
+        let valid_hash = "a".repeat(64);
+        assert!(!should_extract("archive.zip", &valid_hash).unwrap());
+        assert!(should_extract("notes.MD", &valid_hash).unwrap());
+        assert!(should_extract("report.pdf", &valid_hash).unwrap());
+
+        for bad_hash in ["", "not-a-hash", "../etc/passwd", &"A".repeat(64)] {
+            let err = should_extract("archive.zip", bad_hash).unwrap_err();
+            assert!(
+                err.to_string().contains("malformed blob hash"),
+                "unexpected error for {bad_hash:?}: {err}"
+            );
+        }
     }
 }

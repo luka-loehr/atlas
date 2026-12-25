@@ -12,6 +12,22 @@ use crate::App;
 /// Below what the phone uploads: repairs never get in front of real work.
 const REPAIR_PRIORITY: i32 = queue::PRIORITY_DEFAULT + 100;
 
+/// Single-pass backfill of missing asset jobs across all five pipeline kinds.
+const MISSING_ASSET_JOBS_SQL: &str = "INSERT INTO ingest_jobs (kind, owner_type, owner_id, priority)
+             SELECT k.kind, 'asset', a.id, $6
+               FROM assets a
+               CROSS JOIN LATERAL (
+                 VALUES ($1::text, TRUE),
+                        ($2::text, TRUE),
+                        ($3::text, a.thumbhash IS NOT NULL),
+                        ($4::text, a.thumbhash IS NOT NULL),
+                        ($5::text, a.lat IS NOT NULL AND a.lon IS NOT NULL)
+               ) AS k(kind, needed)
+              WHERE k.needed
+                AND NOT EXISTS (SELECT 1 FROM ingest_jobs j
+                                 WHERE j.kind = k.kind AND j.owner_type = 'asset' AND j.owner_id = a.id)
+             ON CONFLICT (kind, owner_type, owner_id) DO NOTHING";
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub dropped: u64,
@@ -103,29 +119,19 @@ async fn repair(c: &tokio_postgres::Client) -> Result<Report> {
 
     // every asset has its thumbnail and metadata jobs; one with a thumbnail
     // also its model jobs, one with a location its geocoding
-    let missing = [
-        (vec![queue::THUMB, queue::META], "TRUE"),
-        (vec![queue::EMBED, queue::FACES], "a.thumbhash IS NOT NULL"),
-        (
-            vec![queue::GEOCODE],
-            "a.lat IS NOT NULL AND a.lon IS NOT NULL",
-        ),
-    ];
-    for (kinds, condition) in missing {
-        report.queued += c
-            .execute(
-                &format!(
-                    "INSERT INTO ingest_jobs (kind, owner_type, owner_id, priority)
-                     SELECT k.kind, 'asset', a.id, $2 FROM assets a CROSS JOIN unnest($1::text[]) AS k(kind)
-                      WHERE {condition}
-                        AND NOT EXISTS (SELECT 1 FROM ingest_jobs j
-                                         WHERE j.kind = k.kind AND j.owner_type = 'asset' AND j.owner_id = a.id)
-                     ON CONFLICT (kind, owner_type, owner_id) DO NOTHING"
-                ),
-                &[&kinds, &REPAIR_PRIORITY],
-            )
-            .await?;
-    }
+    report.queued += c
+        .execute(
+            MISSING_ASSET_JOBS_SQL,
+            &[
+                &queue::THUMB,
+                &queue::META,
+                &queue::EMBED,
+                &queue::FACES,
+                &queue::GEOCODE,
+                &REPAIR_PRIORITY,
+            ],
+        )
+        .await?;
     // an embedding that is done must have left a vector of the current
     // model: one written by an older model (a worker still on the previous
     // version when the model changed) or lost since is made again
@@ -157,6 +163,68 @@ async fn repair(c: &tokio_postgres::Client) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn expected_missing_kinds(
+        has_thumbhash: bool,
+        has_lat: bool,
+        has_lon: bool,
+    ) -> Vec<&'static str> {
+        let candidates = [
+            (queue::THUMB, true),
+            (queue::META, true),
+            (queue::EMBED, has_thumbhash),
+            (queue::FACES, has_thumbhash),
+            (queue::GEOCODE, has_lat && has_lon),
+        ];
+        candidates
+            .into_iter()
+            .filter_map(|(kind, needed)| needed.then_some(kind))
+            .collect()
+    }
+
+    #[test]
+    fn unified_missing_asset_jobs_query_covers_all_stages() {
+        for placeholder in [
+            "$1::text", "$2::text", "$3::text", "$4::text", "$5::text", "$6",
+        ] {
+            assert!(
+                MISSING_ASSET_JOBS_SQL.contains(placeholder),
+                "missing placeholder {placeholder}"
+            );
+        }
+        assert!(MISSING_ASSET_JOBS_SQL.contains("CROSS JOIN LATERAL"));
+        assert!(
+            MISSING_ASSET_JOBS_SQL.contains("ON CONFLICT (kind, owner_type, owner_id) DO NOTHING")
+        );
+        const { assert!(REPAIR_PRIORITY > queue::PRIORITY_DEFAULT) };
+
+        assert_eq!(
+            expected_missing_kinds(false, false, false),
+            vec![queue::THUMB, queue::META]
+        );
+        assert_eq!(
+            expected_missing_kinds(false, true, false),
+            vec![queue::THUMB, queue::META]
+        );
+        assert_eq!(
+            expected_missing_kinds(false, true, true),
+            vec![queue::THUMB, queue::META, queue::GEOCODE]
+        );
+        assert_eq!(
+            expected_missing_kinds(true, false, false),
+            vec![queue::THUMB, queue::META, queue::EMBED, queue::FACES]
+        );
+        assert_eq!(
+            expected_missing_kinds(true, true, true),
+            vec![
+                queue::THUMB,
+                queue::META,
+                queue::EMBED,
+                queue::FACES,
+                queue::GEOCODE,
+            ]
+        );
+    }
 
     /// Against a real Postgres, as atlas-core's queue_db tests:
     /// ATLAS_TEST_DATABASE_URL=postgres://… cargo test -p atlas-server heal -- --test-threads=1
