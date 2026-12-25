@@ -7,7 +7,19 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "app/**"
+      - "docs/**"
+      - "security-reviews/**"
+      - "share/**"
+      - "*.md"
   pull_request:
+    paths-ignore:
+      - "app/**"
+      - "docs/**"
+      - "security-reviews/**"
+      - "share/**"
+      - "*.md"
 
 permissions:
   contents: read
@@ -19,6 +31,11 @@ concurrency:
 jobs:
   rust:
     runs-on: macos-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@v7
       - run: brew install libheif pkg-config
