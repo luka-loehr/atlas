@@ -5,9 +5,8 @@
 #   docker compose logs -f
 #
 # The project name is set explicitly. Without it compose derives one from the
-# directory, which here is "docker" — a name that says nothing and collides
-# with every other stack checked out into a docker/ folder. The volume is
-# therefore atlas-backend_pgdata.
+# directory, which here is "db" - a generic name that could collide with other
+# stacks. The volume is therefore atlas-backend_pgdata.
 name: atlas-backend
 
 services:

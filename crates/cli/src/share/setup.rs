@@ -8,7 +8,7 @@ use std::process::{Command, Stdio, exit};
 use super::cloudflare::{Cf, curl_with_token};
 use super::{BUCKET, ENV_FILE, fail, server_env, step};
 use crate::config::ssh_host;
-use crate::ssh::{ensure_up, run_inherit, ssh_capture};
+use crate::ssh::{ensure_up, run_inherit};
 use crate::{DIM, GREEN, RED, RESET};
 
 /// Where links live.
@@ -131,10 +131,7 @@ pub(super) fn setup(args: &[String]) {
 
     step("secrets");
     // keep the server's token when there is one, so re-running changes nothing
-    let existing = ssh_capture(&format!(
-        "sudo sed -n 's/^ATLAS_SHARE_TOKEN=//p' {ENV_FILE}"
-    ));
-    let token = Some(existing.trim().to_string())
+    let token = super::server_env("ATLAS_SHARE_TOKEN")
         .filter(|t| t.len() >= 32)
         .unwrap_or_else(random_hex);
     let secrets = wrangler(&["secret", "list"])

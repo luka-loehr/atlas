@@ -394,7 +394,9 @@ fn decode_heif(path: &Path) -> Result<Decoded> {
     let plane = planes
         .interleaved
         .context("heif: no interleaved RGB plane")?;
-    let mut buf = Vec::with_capacity((w * h * 3) as usize);
+    let cap =
+        usize::try_from(u64::from(w) * u64::from(h) * 3).context("heif: image buffer too large")?;
+    let mut buf = Vec::with_capacity(cap);
     for row in 0..h as usize {
         let start = row * plane.stride;
         buf.extend_from_slice(&plane.data[start..start + w as usize * 3]);

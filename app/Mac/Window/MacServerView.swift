@@ -188,8 +188,6 @@ struct MacServerView: View {
         }
     }
 
-    // MARK: - Activity
-
     // MARK: - Drives
 
     @ViewBuilder

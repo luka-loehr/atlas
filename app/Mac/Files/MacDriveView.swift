@@ -151,7 +151,7 @@ private struct MacDriveFolder: View {
         case .folder(let f):
             window.filesPath.append(DriveCrumb(id: f.id, name: f.name))
         case .file(let f):
-            transfer.quickLook(f, among: listing.files, client: client)
+            transfer.quickLook(f, client: client)
         }
     }
 
@@ -164,7 +164,7 @@ private struct MacDriveFolder: View {
         if rows.count == 1 { items.append(.init("Open") { open(rows[0]) }) }
         let files = rows.compactMap(\.file)
         if !files.isEmpty {
-            if files.count == 1 { items.append(.init("Quick Look") { transfer.quickLook(files[0], among: listing.files, client: client) }) }
+            if files.count == 1 { items.append(.init("Quick Look") { transfer.quickLook(files[0], client: client) }) }
             items.append(.init(files.count == 1 ? "Download" : "Download \(files.count) Files") { transfer.download(files, client: client) })
             items.append(.init("Share…") { transfer.share(files, client: client) })
         }

@@ -72,7 +72,6 @@ pub fn named_clear_sql() -> String {
     )
 }
 
-/// The person whose known faces this face resembles clearly most.
 /// The person a face belongs to, if certain; a face that is not a
 /// [`founder`] is only matched against people someone named.
 pub async fn assign_face(

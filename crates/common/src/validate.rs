@@ -48,12 +48,11 @@ pub fn normalize_object_key(raw: &str) -> Option<String> {
     }
     // Collapse accidental double slashes (`a//b` -> `a/b`) while preserving trailing slash if folder marker
     let trailing_slash = trimmed.ends_with('/');
-    let mut parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {
         return None;
     }
     let mut out = parts.join("/");
-    parts.clear();
     if trailing_slash {
         out.push('/');
     }

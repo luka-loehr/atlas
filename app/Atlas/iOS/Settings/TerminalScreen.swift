@@ -36,10 +36,11 @@ struct TerminalScreen: View {
     }
 
     private func unlock() async {
-        let context = LAContext()
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { unlocked = true; return }
-        let ok = (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
-                                                    localizedReason: "Open a shell on atlas")) ?? false
+        guard LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+            unlocked = true
+            return
+        }
+        let ok = await Biometric.authenticate(reason: "Open a shell on atlas")
         unlocked = ok
         failed = !ok
     }

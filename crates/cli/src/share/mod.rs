@@ -15,9 +15,8 @@
 //! /etc/atlas/atlas.env on the server. Non-interactive: `--domain example.com`,
 //! `--workers-dev`, or `--url https://…` for an address you route yourself.
 
-use std::process::{Command, exit};
+use std::process::exit;
 
-use crate::config::ssh_host;
 use crate::ssh::ssh_capture;
 use crate::{DIM, RED, RESET};
 
@@ -56,14 +55,6 @@ fn fail(message: &str) -> ! {
 
 fn step(name: &str) {
     println!("{DIM}→ {name}{RESET}");
-}
-
-fn ssh_ok_quiet(remote: &str) -> bool {
-    Command::new("ssh")
-        .args(["--", ssh_host(), remote])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
 }
 
 /// A value of /etc/atlas/atlas.env on the server.

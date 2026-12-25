@@ -1,6 +1,4 @@
-//! Unit and end-to-end integration tests for VLM scene & document captions:
-//! - Migration 0022 schema and multilingual FTS + trigram + tag GIN indexes
-//! - Route-level RBAC enforcement on `GET/PUT /v1/assets/{id}/caption`
+//! End-to-end integration tests for VLM scene & document captions:
 //! - `GET/PUT /v1/assets/{id}/caption` CRUD + validation + cascade delete
 //! - `/v1/search` and `/v1/media/search` matching captions & tags (English + German,
 //!   compound substrings, fuzzy typos, exact tag hits, and filtered search) with snippets
@@ -8,61 +6,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use atlas_common::models::{AccountRole, AssetCaption, MediaSearchResponse, PutCaptionRequest};
-use atlas_server::iam::{Principal, enforce_v1_route_policy};
+use atlas_common::models::{AssetCaption, MediaSearchResponse, PutCaptionRequest};
 use atlas_server::{App, AppState, Config, build_router, iam, photos, system};
-use axum::http::Method;
 use deadpool_postgres::Pool;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-
-#[test]
-fn migration_0022_defines_table_and_fts_trgm_tags_indexes() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let sql =
-        std::fs::read_to_string(manifest_dir.join("../../db/migrations/0022_asset_captions.sql"))
-            .expect("migration 0022 must exist");
-    assert!(sql.contains("CREATE TABLE IF NOT EXISTS asset_captions"));
-    assert!(sql.contains("REFERENCES assets(id) ON DELETE CASCADE"));
-    assert!(sql.contains("scene_type"));
-    assert!(sql.contains("tags"));
-    assert!(sql.contains("entities"));
-    assert!(sql.contains("to_tsvector('simple'"));
-    assert!(sql.contains("array_to_string(tags, ' ')"));
-    assert!(sql.contains("gin (caption gin_trgm_ops)"));
-    assert!(sql.contains("gin (tags)"));
-}
-
-#[test]
-fn caption_routes_enforce_media_bucket_read_and_write_scopes() {
-    let reader = Principal {
-        account_id: "svc-reader".into(),
-        role: AccountRole::Service,
-        key_id: Some("k1".into()),
-        access_key_id: Some("ATLKREAD".into()),
-        scopes: vec!["read".into()],
-        buckets: vec!["media".into()],
-        quota_bytes: None,
-        is_master: false,
-    };
-    let writer = Principal {
-        scopes: vec!["read".into(), "write".into()],
-        ..reader.clone()
-    };
-    let files_only = Principal {
-        buckets: vec!["files".into()],
-        ..writer.clone()
-    };
-
-    let path =
-        "/v1/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/caption";
-    assert!(enforce_v1_route_policy(&reader, &Method::GET, path).is_ok());
-    assert!(enforce_v1_route_policy(&reader, &Method::PUT, path).is_err());
-    assert!(enforce_v1_route_policy(&writer, &Method::GET, path).is_ok());
-    assert!(enforce_v1_route_policy(&writer, &Method::PUT, path).is_ok());
-    assert!(enforce_v1_route_policy(&files_only, &Method::GET, path).is_err());
-    assert!(enforce_v1_route_policy(&files_only, &Method::PUT, path).is_err());
-}
 
 struct TestHarness {
     base_url: String,

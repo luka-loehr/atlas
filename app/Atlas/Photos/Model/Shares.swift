@@ -116,17 +116,7 @@ extension PhotoClient {
         if isDemo, let updated = DemoStore.shared.setShareCoverPreview(id, showCover: showCover) {
             return updated
         }
-        guard let url = url("/shares/\(id)") else { throw URLError(.badURL) }
-        var req = URLRequest(url: url, timeoutInterval: 30)
-        req.httpMethod = "PATCH"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        AtlasAuth.apply(to: &req)
-        req.httpBody = try JSONEncoder().encode(UpdateShare(show_cover: showCover))
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
+        let data = try await sendRaw("PATCH", "/shares/\(id)", body: UpdateShare(show_cover: showCover))
         return try Self.decoder.decode(Share.self, from: data)
     }
 

@@ -111,7 +111,9 @@ async fn heartbeat(app: AppState, running: Arc<Mutex<HashSet<i64>>>) {
                 .iter()
                 .copied()
                 .collect();
-            let _ = queue::heartbeat(&c, &ids).await;
+            if let Err(e) = queue::heartbeat(&c, &ids).await {
+                tracing::warn!("heartbeat failed: {e:#}");
+            }
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }

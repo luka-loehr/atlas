@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// Der Google-Drive-Teil der Atlas-Photos-App: Ordnerbaum + Dateien vom atlas
-/// (content-addressed Blobs). Root trägt Suche + Papierkorb; jede Ebene kann
-/// hochladen, anlegen, umbenennen, verschieben, löschen.
+/// File browser view: folder tree and content-addressed files from the Atlas
+/// server. Root includes search and trash; every level supports upload, create,
+/// rename, move, and delete.
 struct DriveScreen: View {
     var library: Library
-    /// The search tab opened from Dateien: the root becomes a file search.
+    /// The search tab opened from Files: the root becomes a file search.
     var searchMode = false
 
     var body: some View {
@@ -28,7 +28,7 @@ struct DriveScreen: View {
 
 struct DriveTrashRoute: Hashable {}
 
-/// Ziel einer Verschieben-Aktion (Datei oder Ordner) für den Picker-Sheet.
+/// Target of a move action (file or folder) for the move picker sheet.
 enum DriveMoveTarget: Identifiable {
     case file(DriveFile)
     case folder(DriveFolder)

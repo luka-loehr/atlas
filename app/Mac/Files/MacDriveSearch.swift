@@ -23,13 +23,13 @@ struct MacDriveSearch: View {
                                window.sidebar = .files
                                window.filesPath = [DriveCrumb(id: f.id, name: f.name)]
                            } else if let f = row.file {
-                               transfer.quickLook(f, among: results?.files ?? [], client: client)
+                               transfer.quickLook(f, client: client)
                            }
                        },
                        menu: { ids in
                            let files = (results?.files ?? []).filter { ids.contains("f\($0.id)") }
                            guard !files.isEmpty else { return [] }
-                           return [.init("Quick Look") { transfer.quickLook(files[0], among: files, client: client) },
+                           return [.init("Quick Look") { transfer.quickLook(files[0], client: client) },
                                    .init("Download") { transfer.download(files, client: client) },
                                    .init("Share…") { transfer.share(files, client: client) }]
                        })

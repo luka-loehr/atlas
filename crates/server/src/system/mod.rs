@@ -16,10 +16,22 @@ pub mod host;
 pub mod metrics;
 pub mod terminal;
 
+use std::time::Duration;
+
 use axum::Router;
 use axum::routing::{get, post};
+use tokio::process::Command;
 
 use crate::AppState;
+
+/// Run a command and return its stdout; empty on any failure or timeout.
+pub(super) async fn output(program: &str, args: &[&str], timeout: Duration) -> String {
+    let run = Command::new(program).args(args).kill_on_drop(true).output();
+    match tokio::time::timeout(timeout, run).await {
+        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
+    }
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()

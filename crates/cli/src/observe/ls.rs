@@ -60,8 +60,8 @@ done"#;
 
     let w = |sel: &dyn Fn(&Row) -> &str, head: &str| -> usize {
         rows.iter()
-            .map(|r| sel(r).len())
-            .chain(std::iter::once(head.len()))
+            .map(|r| sel(r).chars().count())
+            .chain(std::iter::once(head.chars().count()))
             .max()
             .unwrap_or(0)
     };

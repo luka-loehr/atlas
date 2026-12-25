@@ -120,22 +120,13 @@ async fn login(
         None
     };
 
-    let (auth, file_creds) = if let Some(k) = key {
+    let auth = if let Some(k) = key {
         let (ak, sk) = credentials::parse_api_key_pair(&k)?;
-        (
-            ResolvedAuth::S3Key {
-                access_key_id: ak.clone(),
-                secret_access_key: sk.clone(),
-                source: CredentialSource::CredentialsFile,
-            },
-            CredentialsFile {
-                url: Some(url.clone()),
-                access_key_id: Some(ak),
-                secret_access_key: Some(sk),
-                token: None,
-                region: region.clone(),
-            },
-        )
+        ResolvedAuth::S3Key {
+            access_key_id: ak,
+            secret_access_key: sk,
+            source: CredentialSource::CredentialsFile,
+        }
     } else if access_key.is_some() || secret_key.is_some() {
         let ak = access_key
             .ok_or_else(|| anyhow::anyhow!("--access-key is required with --secret-key"))?;
@@ -144,74 +135,60 @@ async fn login(
         if ak.trim().is_empty() || sk.trim().is_empty() {
             bail!("--access-key and --secret-key must both be non-empty");
         }
-        (
-            ResolvedAuth::S3Key {
-                access_key_id: ak.clone(),
-                secret_access_key: sk.clone(),
-                source: CredentialSource::CredentialsFile,
-            },
-            CredentialsFile {
-                url: Some(url.clone()),
-                access_key_id: Some(ak),
-                secret_access_key: Some(sk),
-                token: None,
-                region: region.clone(),
-            },
-        )
+        ResolvedAuth::S3Key {
+            access_key_id: ak,
+            secret_access_key: sk,
+            source: CredentialSource::CredentialsFile,
+        }
     } else if let Some(tok) = token {
         let tok = tok.trim().to_string();
         if tok.is_empty() {
             bail!("--token cannot be empty");
         }
-        (
-            ResolvedAuth::BearerToken {
-                token: tok.clone(),
-                source: CredentialSource::CredentialsFile,
-            },
-            CredentialsFile {
-                url: Some(url.clone()),
-                access_key_id: None,
-                secret_access_key: None,
-                token: Some(tok),
-                region: region.clone(),
-            },
-        )
+        ResolvedAuth::BearerToken {
+            token: tok,
+            source: CredentialSource::CredentialsFile,
+        }
     } else if let Some(sv) = stdin_val {
         if sv.contains(':') {
             let (ak, sk) = credentials::parse_api_key_pair(&sv)?;
-            (
-                ResolvedAuth::S3Key {
-                    access_key_id: ak.clone(),
-                    secret_access_key: sk.clone(),
-                    source: CredentialSource::CredentialsFile,
-                },
-                CredentialsFile {
-                    url: Some(url.clone()),
-                    access_key_id: Some(ak),
-                    secret_access_key: Some(sk),
-                    token: None,
-                    region: region.clone(),
-                },
-            )
+            ResolvedAuth::S3Key {
+                access_key_id: ak,
+                secret_access_key: sk,
+                source: CredentialSource::CredentialsFile,
+            }
         } else {
-            (
-                ResolvedAuth::BearerToken {
-                    token: sv.clone(),
-                    source: CredentialSource::CredentialsFile,
-                },
-                CredentialsFile {
-                    url: Some(url.clone()),
-                    access_key_id: None,
-                    secret_access_key: None,
-                    token: Some(sv),
-                    region: region.clone(),
-                },
-            )
+            ResolvedAuth::BearerToken {
+                token: sv,
+                source: CredentialSource::CredentialsFile,
+            }
         }
     } else {
         bail!(
             "provide credentials via --key <AK:SK>, --access-key/--secret-key, --token, or --key-stdin"
         );
+    };
+
+    let file_creds = match &auth {
+        ResolvedAuth::S3Key {
+            access_key_id,
+            secret_access_key,
+            ..
+        } => CredentialsFile {
+            url: Some(url.clone()),
+            access_key_id: Some(access_key_id.clone()),
+            secret_access_key: Some(secret_access_key.clone()),
+            token: None,
+            region: region.clone(),
+        },
+        ResolvedAuth::BearerToken { token, .. } => CredentialsFile {
+            url: Some(url.clone()),
+            access_key_id: None,
+            secret_access_key: None,
+            token: Some(token.clone()),
+            region: region.clone(),
+        },
+        ResolvedAuth::None => unreachable!("auth is always S3Key or BearerToken"),
     };
 
     let test_cfg = ResolvedConfig {

@@ -80,13 +80,13 @@ fetch "$HF/mmproj-WeMM-Embedding-2B-BF16.gguf" "$MODELS/wemm-embedding/mmproj.gg
   c7271c975cab83ebd12ce2807e7b77e91134afd9f1658bd4dca986212a60560d
 
 # ---- face models -----------------------------------------------------------
-if [ ! -s "$MODELS/buffalo_l/det_10g.onnx" ] || [ ! -s "$MODELS/buffalo_l/w600k_r50.onnx" ]; then
+if [ ! -s "$MODELS/buffalo_l/det_10g.onnx" ]; then
   mkdir -p "$MODELS/buffalo_l"
   mktemp_dir tmp
   echo "downloading buffalo_l ..."
   curl -fL --retry 5 -o "$tmp/buffalo_l.zip" \
     https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
-  unzip -q -o "$tmp/buffalo_l.zip" det_10g.onnx w600k_r50.onnx -d "$MODELS/buffalo_l"
+  unzip -q -o "$tmp/buffalo_l.zip" det_10g.onnx -d "$MODELS/buffalo_l"
   rm -rf "$tmp"
 fi
 

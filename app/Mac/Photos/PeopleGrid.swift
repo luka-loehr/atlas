@@ -103,8 +103,8 @@ struct PeopleGrid: NSViewRepresentable {
         func menu(for indexPath: IndexPath) -> NSMenu? {
             let person = sections[indexPath.section][indexPath.item]
             let menu = NSMenu()
-            menu.addItem(ClosureMenuItem("Rename…") { [weak self] in self?.host.onRename(person) })
-            menu.addItem(ClosureMenuItem("Hide") { [weak self] in self?.host.onHide(person) })
+            menu.addItem(BlockMenuItem("Rename…") { [weak self] in self?.host.onRename(person) })
+            menu.addItem(BlockMenuItem("Hide") { [weak self] in self?.host.onHide(person) })
             return menu
         }
     }
@@ -119,22 +119,6 @@ final class PeopleCollectionView: NSCollectionView {
         guard let path = indexPathForItem(at: point) else { return nil }
         return menuFor?(path)
     }
-}
-
-/// A menu item that runs a closure.
-final class ClosureMenuItem: NSMenuItem {
-    private let run: () -> Void
-
-    init(_ title: String, _ run: @escaping () -> Void) {
-        self.run = run
-        super.init(title: title, action: #selector(fire), keyEquivalent: "")
-        target = self
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError() }
-
-    @objc private func fire() { run() }
 }
 
 /// One face: a round image layer, the name and the number of photos, all

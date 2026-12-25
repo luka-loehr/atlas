@@ -8,7 +8,6 @@ use clap::Subcommand;
 use deadpool_postgres::Pool;
 
 use super::thumb::THUMB_V;
-use crate::Config;
 
 #[derive(Subcommand)]
 pub enum Kind {
@@ -29,7 +28,7 @@ pub enum Kind {
     Faces,
 }
 
-pub async fn run(_cfg: &Config, pool: &Pool, what: Kind) -> Result<()> {
+pub async fn run(pool: &Pool, what: Kind) -> Result<()> {
     let (kind, owner_type, select, priority) = match what {
         Kind::Thumbs => (
             queue::THUMB,
@@ -77,7 +76,8 @@ pub async fn run(_cfg: &Config, pool: &Pool, what: Kind) -> Result<()> {
                 "INSERT INTO ingest_jobs (kind, owner_type, owner_id, priority)
                  SELECT $1, $2, owner.id, $3 FROM ({select}) AS owner(id)
                  ON CONFLICT (kind, owner_type, owner_id) DO UPDATE
-                     SET status = 'pending', attempts = 0, error = NULL, run_after = now(),
+                     SET status = 'pending', attempts = 0, defers = 0, heals = 0,
+                         stuck_at = NULL, error = NULL, run_after = now(),
                          locked_by = NULL, heartbeat_at = NULL, priority = EXCLUDED.priority,
                          updated_at = now()
                    WHERE ingest_jobs.status <> 'running'"

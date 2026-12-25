@@ -518,10 +518,6 @@ final class VideoSurface: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
     func attach(_ player: AVPlayer) {
         playerLayer.player = player
         if pip == nil, AVPictureInPictureController.isPictureInPictureSupported() {
@@ -530,7 +526,6 @@ final class VideoSurface: NSView {
     }
 
     var canPictureInPicture: Bool { pip != nil }
-    var inPictureInPicture: Bool { pip?.isPictureInPictureActive ?? false }
 
     func togglePictureInPicture() {
         guard let pip else { return }

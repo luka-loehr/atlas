@@ -99,8 +99,10 @@ pub async fn assets_hidden(app: &AppState, ids: &[String]) -> Result<()> {
 async fn end(app: &App, c: &deadpool_postgres::Object, id: &str) -> Result<()> {
     c.execute("DELETE FROM shares WHERE id = $1", &[&id])
         .await?;
-    if let Some(remote) = Remote::new(app) {
-        let _ = remote.delete(id).await;
+    if let Some(remote) = Remote::new(app)
+        && let Err(e) = remote.delete(id).await
+    {
+        tracing::warn!("share {id}: remote delete failed: {e:#}");
     }
     Ok(())
 }

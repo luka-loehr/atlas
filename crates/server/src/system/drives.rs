@@ -9,25 +9,16 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use serde_json::{Value, json};
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::ApiResult;
 
 const FRESH: Duration = Duration::from_secs(60);
+const CMD_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn cache() -> &'static Mutex<Option<(Instant, Value)>> {
     static CACHE: OnceLock<Mutex<Option<(Instant, Value)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
-}
-
-/// stdout of a bounded command; empty on any failure.
-async fn output(program: &str, args: &[&str]) -> String {
-    let run = Command::new(program).args(args).kill_on_drop(true).output();
-    match tokio::time::timeout(Duration::from_secs(10), run).await {
-        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => String::new(),
-    }
 }
 
 pub async fn drives() -> ApiResult<Json<Value>> {
@@ -38,7 +29,7 @@ pub async fn drives() -> ApiResult<Json<Value>> {
         return Ok(Json(value.clone()));
     }
     // loop devices (7) and network block devices (43) are not drives
-    let listing = output(
+    let listing = super::output(
         "lsblk",
         &[
             "-J",
@@ -48,6 +39,7 @@ pub async fn drives() -> ApiResult<Json<Value>> {
             "-o",
             "NAME,MODEL,ROTA,SIZE,TRAN,TYPE,FSSIZE,FSUSED,MOUNTPOINT",
         ],
+        CMD_TIMEOUT,
     )
     .await;
     let disks = disks(&listing);
@@ -134,9 +126,10 @@ fn collect_mounts(dev: &Value, out: &mut Vec<Value>) {
 /// read, `{"asleep": true}` for an HDD in standby.
 async fn smart(name: String) -> Value {
     let path = format!("/dev/{name}");
-    let text = output(
+    let text = super::output(
         "sudo",
         &["-n", "smartctl", "-j", "-a", "-n", "standby", &path],
+        CMD_TIMEOUT,
     )
     .await;
     let Ok(s) = serde_json::from_str::<Value>(&text) else {

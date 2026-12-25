@@ -13,7 +13,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::Json;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::http::HeaderMap;
 use axum::response::Response;
 use nvml_wrapper::Nvml;
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
@@ -21,7 +20,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::{ApiResult, AppState, Config, iam};
+use crate::{ApiResult, AppState, Config};
 
 mod readers;
 
@@ -227,12 +226,7 @@ pub async fn snapshot(State(app): State<AppState>) -> Json<Value> {
     }))
 }
 
-pub async fn live(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    ws: WebSocketUpgrade,
-) -> ApiResult<Response> {
-    iam::verify_ws_origin(&headers)?;
+pub async fn live(State(app): State<AppState>, ws: WebSocketUpgrade) -> ApiResult<Response> {
     Ok(ws.on_upgrade(move |socket| stream(socket, app)))
 }
 
