@@ -4,7 +4,7 @@ import { sessionExpiry, signSession, verifySession, verifyPassword } from "./cry
 import { contentSecurityPolicy, creatingPage, galleryPage, gatePage, newNonce, noticePage } from "./html";
 import { ASSET_ID_RE, fileKey, isFileKind, isLive, type Manifest, ogKey, type Progress, SHARE_ID_RE } from "./manifest";
 import { parseRange } from "./range";
-import { type Env, loadManifest, loadProgress } from "./store";
+import { type Env, loadManifest, loadManifestIndexed, loadProgress } from "./store";
 import { planZip, zipPipe, zipStream } from "./zip";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -255,44 +255,62 @@ function etagMatches(header: string | null, etag: string): boolean {
 
 async function serveFile(request: Request, env: Env, id: string, kind: string, asset: string): Promise<Response> {
   if (!isFileKind(kind) || !ASSET_ID_RE.test(asset)) return fileError(404);
-  const m = await loadManifest(env.SHARES, id);
-  if (!m || !isLive(m, now())) return fileError(404);
+  const indexed = await loadManifestIndexed(env.SHARES, id);
+  if (!indexed || !isLive(indexed.manifest, now())) return fileError(404);
+  const m = indexed.manifest;
   const access = await unlocked(request, env, id, m);
   if (access === "no-secret") return fileError(500);
   if (!access) return fileError(404);
-  const item = m.items.find((i) => i.id === asset);
+  const item = indexed.itemById.get(asset);
   if (!item) return fileError(404);
   // Never an original on a share without downloads, whatever is in the bucket.
   if (kind === "o" && m.allow_download !== true) return fileError(403);
 
   const key = fileKey(id, kind, asset);
-  const head = await env.SHARES.head(key);
-  if (!head) return fileError(404);
+  const isHead = request.method === "HEAD";
+  const ifNoneMatch = request.headers.get("If-None-Match");
+  const rawRange = request.headers.get("Range");
 
-  const headers = new Headers({
-    "Cache-Control": "private, max-age=86400",
-    "X-Robots-Tag": "noindex, nofollow",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
-    "Referrer-Policy": "no-referrer",
-    "Accept-Ranges": "bytes",
-    ETag: head.httpEtag,
-  });
-  if (kind === "o") {
-    headers.set("Content-Type", head.httpMetadata?.contentType || "application/octet-stream");
-    headers.set("Content-Disposition", contentDisposition(item.name));
-  } else {
-    headers.set("Content-Type", head.httpMetadata?.contentType || (kind === "t" ? "image/webp" : item.view));
+  const makeHeaders = (meta: { httpEtag: string; httpMetadata?: { contentType?: string } }) => {
+    const h = new Headers({
+      "Cache-Control": "private, max-age=86400",
+      "X-Robots-Tag": "noindex, nofollow",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Referrer-Policy": "no-referrer",
+      "Accept-Ranges": "bytes",
+      ETag: meta.httpEtag,
+    });
+    if (kind === "o") {
+      h.set("Content-Type", meta.httpMetadata?.contentType || "application/octet-stream");
+      h.set("Content-Disposition", contentDisposition(item.name));
+    } else {
+      h.set("Content-Type", meta.httpMetadata?.contentType || (kind === "t" ? "image/webp" : item.view));
+    }
+    return h;
+  };
+
+  // Fast path: standard full-body GET with no conditional or Range header needs only 1 R2 GET.
+  if (!isHead && !ifNoneMatch && !rawRange) {
+    const obj = await env.SHARES.get(key);
+    if (!obj) return fileError(404);
+    const headers = makeHeaders(obj);
+    headers.set("Content-Length", String(obj.size));
+    return new Response(obj.body, { status: 200, headers });
   }
 
-  if (etagMatches(request.headers.get("If-None-Match"), head.httpEtag)) {
+  const head = await env.SHARES.head(key);
+  if (!head) return fileError(404);
+  const headers = makeHeaders(head);
+
+  if (etagMatches(ifNoneMatch, head.httpEtag)) {
     return new Response(null, { status: 304, headers });
   }
 
   const size = head.size;
   // A Range is honoured only while the file is unchanged (If-Range with an ETag).
   const ifRange = request.headers.get("If-Range");
-  const rangeHeader = ifRange && !etagMatches(ifRange, head.httpEtag) ? null : request.headers.get("Range");
+  const rangeHeader = ifRange && !etagMatches(ifRange, head.httpEtag) ? null : rawRange;
   const range = parseRange(rangeHeader, size);
 
   if (range === "unsatisfiable") {
@@ -302,7 +320,6 @@ async function serveFile(request: Request, env: Env, id: string, kind: string, a
     return new Response(null, { status: 416, headers });
   }
 
-  const isHead = request.method === "HEAD";
   if (range) {
     headers.set("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
     headers.set("Content-Length", String(range.length));

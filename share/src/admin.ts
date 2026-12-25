@@ -16,7 +16,7 @@ import {
   shareKey,
   validateInput,
 } from "./manifest";
-import { deleteEverything, deleteShare, type Env, listShareIds, loadManifest } from "./store";
+import { cacheManifest, deleteEverything, deleteShare, type Env, invalidateManifestCache, listShareIds, loadManifest } from "./store";
 
 /** Largest single PUT or part. Workers accept 100 MB request bodies. */
 export const MAX_BODY = 95 * 1024 * 1024;
@@ -223,6 +223,7 @@ async function putManifest(request: Request, env: Env, url: URL, id: string): Pr
   }
   const now = Math.floor(Date.now() / 1000);
   // Rewriting a manifest keeps its created_at, and its expiry stays bounded by it.
+  invalidateManifestCache(env.SHARES, id);
   const existing = await loadManifest(env.SHARES, id);
   const createdAt = existing && Number.isSafeInteger(existing.created_at) ? existing.created_at : undefined;
   const result = validateInput(body, now, createdAt);
@@ -241,6 +242,7 @@ async function putManifest(request: Request, env: Env, url: URL, id: string): Pr
   await env.SHARES.put(shareKey(id), JSON.stringify(manifest), {
     httpMetadata: { contentType: "application/json" },
   });
+  cacheManifest(env.SHARES, id, manifest);
   // the link is complete: the "being created" state is over
   await env.SHARES.delete(progressKey(id));
   return json({ url: `${url.origin}/s/${id}` });

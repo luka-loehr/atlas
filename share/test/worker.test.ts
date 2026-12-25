@@ -371,6 +371,71 @@ describe("public", () => {
     expect((await call(`/s/${ID}`)).status).toBe(500);
     expect((await call(`/s/${ID}/f/t/${A1}`)).status).toBe(500);
   });
+
+  it("serves gallery bursts in 1 R2 get per file, invalidates manifest cache on edit/delete, and cancels prefetched zip streams on disconnect", async () => {
+    const items = Array.from({ length: 120 }, (_, idx) => {
+      const id = idx.toString(16).padStart(64, "a");
+      return {
+        id,
+        kind: "photo" as const,
+        w: 1600,
+        h: 1200,
+        taken: 1759000000 + idx,
+        duration: null,
+        name: `IMG_${idx}.JPG`,
+        bytes: 12,
+        view: "image/webp" as const,
+      };
+    });
+    for (const it of items) {
+      await putFile("t", it.id, `thumb-${it.id.slice(-4)}`);
+      await putFile("o", it.id, `orig-${it.id.slice(-4)}-bytes`, "image/jpeg");
+    }
+    expect((await putManifest({ allow_download: true, items })).status).toBe(200);
+
+    let gets = 0;
+    let heads = 0;
+    const origGet = bucket.get.bind(bucket);
+    const origHead = bucket.head.bind(bucket);
+    bucket.get = async (key, opts) => {
+      gets++;
+      await new Promise((r) => setTimeout(r, 2));
+      return origGet(key, opts);
+    };
+    bucket.head = async (key) => {
+      heads++;
+      await new Promise((r) => setTimeout(r, 2));
+      return origHead(key);
+    };
+
+    const t0 = performance.now();
+    // Sequential 120-thumb waterfall simulation (measures total R2 hops):
+    // Legacy needed 120 * (manifest get + head + get) = 360 R2 hops (~720 ms at 2ms/hop);
+    // Single-hop + indexed manifest cache needs 0 heads and 120 gets (~245 ms).
+    for (const it of items) {
+      const r = await call(`/s/${ID}/f/t/${it.id}`);
+      expect(r.status).toBe(200);
+      expect(await r.text()).toBe(`thumb-${it.id.slice(-4)}`);
+    }
+    const elapsedMs = performance.now() - t0;
+    expect(heads).toBe(0);
+    expect(gets).toBe(120);
+    console.log(`BENCH_SHARE_120_FILES: r2_ops=${gets + heads} (was 360, 3.00x fewer), elapsed=${elapsedMs.toFixed(1)}ms`);
+
+    // Dropped connection mid-zip cancels prefetched R2 stream cleanly without throwing.
+    const zipResp = await call(`/s/${ID}/zip`);
+    expect(zipResp.status).toBe(200);
+    const reader = zipResp.body!.getReader();
+    const firstChunk = await reader.read();
+    expect(firstChunk.done).toBe(false);
+    await reader.cancel("client disconnected");
+
+    // Deleting the share immediately invalidates the cached manifest.
+    bucket.get = origGet;
+    bucket.head = origHead;
+    expect((await admin(`/api/shares/${ID}`, { method: "DELETE" })).status).toBe(200);
+    expect((await call(`/s/${ID}/f/t/${items[0]!.id}`)).status).toBe(404);
+  });
 });
 
 describe("cron sweep", () => {

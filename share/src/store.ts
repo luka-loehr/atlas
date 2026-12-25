@@ -1,6 +1,6 @@
 // R2 access shared by the admin API, the public routes and the cron.
 
-import { type Manifest, MAX_DAYS, parseManifest, type Progress, progressKey, shareKey } from "./manifest";
+import { type Manifest, MAX_DAYS, parseManifest, type Progress, progressKey, type ShareItem, shareKey } from "./manifest";
 
 export interface Env {
   SHARES: R2Bucket;
@@ -18,11 +18,75 @@ export interface Env {
 
 /** Upper bound on shares inspected in one daily cron sweep (prevents runaway R2 list loops). */
 const MAX_SWEEP_SHARES = 500;
+const MANIFEST_CACHE_TTL_MS = 10_000;
+const MANIFEST_CACHE_MAX = 128;
 
-export async function loadManifest(bucket: R2Bucket, id: string): Promise<Manifest | null> {
+export interface IndexedManifest {
+  manifest: Manifest;
+  itemById: Map<string, ShareItem>;
+}
+
+interface CachedManifestEntry extends IndexedManifest {
+  expiresAtMs: number;
+}
+
+const manifestCaches = new WeakMap<object, Map<string, CachedManifestEntry>>();
+
+function cacheFor(bucket: R2Bucket): Map<string, CachedManifestEntry> {
+  let map = manifestCaches.get(bucket as unknown as object);
+  if (!map) {
+    map = new Map();
+    manifestCaches.set(bucket as unknown as object, map);
+  }
+  return map;
+}
+
+export function cacheManifest(bucket: R2Bucket, id: string, manifest: Manifest): IndexedManifest {
+  const map = cacheFor(bucket);
+  const itemById = new Map<string, ShareItem>();
+  for (const it of manifest.items) itemById.set(it.id, it);
+  map.delete(id);
+  if (map.size >= MANIFEST_CACHE_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  const entry: CachedManifestEntry = {
+    manifest,
+    itemById,
+    expiresAtMs: Date.now() + MANIFEST_CACHE_TTL_MS,
+  };
+  map.set(id, entry);
+  return entry;
+}
+
+export function invalidateManifestCache(bucket: R2Bucket, id?: string): void {
+  const map = manifestCaches.get(bucket as unknown as object);
+  if (!map) return;
+  if (id === undefined) map.clear();
+  else map.delete(id);
+}
+
+export async function loadManifestIndexed(bucket: R2Bucket, id: string): Promise<IndexedManifest | null> {
+  const map = cacheFor(bucket);
+  const hit = map.get(id);
+  if (hit) {
+    if (Date.now() < hit.expiresAtMs) {
+      map.delete(id);
+      map.set(id, hit);
+      return hit;
+    }
+    map.delete(id);
+  }
   const obj = await bucket.get(shareKey(id));
   if (!obj) return null;
-  return parseManifest(await obj.text());
+  const parsed = parseManifest(await obj.text());
+  if (!parsed) return null;
+  return cacheManifest(bucket, id, parsed);
+}
+
+export async function loadManifest(bucket: R2Bucket, id: string): Promise<Manifest | null> {
+  const indexed = await loadManifestIndexed(bucket, id);
+  return indexed ? indexed.manifest : null;
 }
 
 /**
@@ -52,6 +116,7 @@ export async function listShareIds(bucket: R2Bucket): Promise<string[]> {
 }
 
 export async function deleteShare(bucket: R2Bucket, id: string): Promise<number> {
+  invalidateManifestCache(bucket, id);
   const prefix = `s/${id}/`;
   const keys: string[] = [];
   let cursor: string | undefined;
@@ -74,6 +139,7 @@ export async function deleteShare(bucket: R2Bucket, id: string): Promise<number>
  * Worker's subrequest budget; `more` says to call again.
  */
 export async function deleteEverything(bucket: R2Bucket, pages = 20): Promise<{ deleted: number; more: boolean }> {
+  invalidateManifestCache(bucket);
   let deleted = 0;
   for (let i = 0; i < pages; i++) {
     const page = await bucket.list({ limit: 1000 });
