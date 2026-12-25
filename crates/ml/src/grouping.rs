@@ -84,19 +84,22 @@ pub async fn run(worker: Arc<Worker>) {
     }
 }
 
+const WATERMARK_SQL: &str = "WITH p AS (
+    SELECT count(*) FILTER (WHERE display_name IS NOT NULL AND merged_into IS NULL) AS named,
+           count(*) FILTER (WHERE merged_into IS NOT NULL) AS merged,
+           count(*) FILTER (WHERE hidden) AS hidden
+    FROM persons
+)
+SELECT (SELECT coalesce(max(id), 0) FROM faces),
+       p.named,
+       p.merged,
+       p.hidden,
+       (SELECT count(*) FROM faces WHERE person_id IS NULL)
+FROM p";
+
 async fn watermark(worker: &Worker) -> Result<Watermark> {
     let c = worker.pool.get().await?;
-    let row = c
-        .query_one(
-            "SELECT
-                 (SELECT coalesce(max(id), 0) FROM faces),
-                 (SELECT count(*) FROM persons WHERE display_name IS NOT NULL AND merged_into IS NULL),
-                 (SELECT count(*) FROM persons WHERE merged_into IS NOT NULL),
-                 (SELECT count(*) FROM persons WHERE hidden),
-                 (SELECT count(*) FROM faces WHERE person_id IS NULL)",
-            &[],
-        )
-        .await?;
+    let row = c.query_one(WATERMARK_SQL, &[]).await?;
     Ok(Watermark {
         max_face_id: row.get(0),
         named_persons: row.get(1),
@@ -454,5 +457,11 @@ mod tests {
         let mut g = groups[0].clone();
         g.sort();
         assert_eq!(g, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn watermark_sql_scans_persons_once() {
+        assert_eq!(WATERMARK_SQL.matches("FROM persons").count(), 1);
+        assert_eq!(WATERMARK_SQL.matches("FILTER (WHERE ").count(), 3);
     }
 }
