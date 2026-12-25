@@ -131,8 +131,26 @@ final class BackupService: NSObject {
 
     /// One write after another: an older state never lands after a newer one.
     nonisolated private static let diskQueue = DispatchQueue(label: "atlas.backup.state", qos: .utility)
+    @ObservationIgnored private var pendingSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var unsavedCompletions = 0
 
-    private func saveState() {
+    private func saveState(immediate: Bool = true) {
+        if !immediate {
+            unsavedCompletions += 1
+            if unsavedCompletions < 64 {
+                if pendingSaveTask == nil {
+                    pendingSaveTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(1500))
+                        guard !Task.isCancelled else { return }
+                        self?.saveState(immediate: true)
+                    }
+                }
+                return
+            }
+        }
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+        unsavedCompletions = 0
         let snapshot = state
         Self.diskQueue.async {
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
@@ -551,9 +569,11 @@ final class BackupService: NSObject {
         let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
         if error == nil, (200..<300).contains(status) {
             state.onServer.insert(ticket.hash)
-            queue.removeAll { $0.hash == ticket.hash }
+            if let idx = queue.firstIndex(where: { $0.hash == ticket.hash }) {
+                queue.remove(at: idx)
+            }
             pending = queue.count
-            saveState()
+            saveState(immediate: queue.isEmpty && inflight.isEmpty)
             // recently taken: the original stays on the phone (media cache)
             let recent = ticket.created.map { Date().timeIntervalSince1970 - $0 < 30 * 86400 } ?? false
             let ext = (ticket.file as NSString).pathExtension

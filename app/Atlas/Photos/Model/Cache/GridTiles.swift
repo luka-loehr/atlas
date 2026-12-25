@@ -49,7 +49,9 @@ final class GridTiles: @unchecked Sendable {
     private var mapped: NSData?
     private var advisedLength = 0
     private var dirty = false
+    private var dirtyCount = 0
     private var building: Task<Void, Never>?
+    private let persistQueue = DispatchQueue(label: "atlas.tiles.persist", qos: .utility)
     private let log = Logger(subsystem: "com.lukaloehr.atlas", category: "GridTiles")
 
     /// Decoded sharp tiles, for scrolling back.
@@ -158,7 +160,10 @@ final class GridTiles: @unchecked Sendable {
         let url = sharpURL(id)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let jpeg = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        else { return nil }
+        else {
+            if !FileManager.default.fileExists(atPath: url.path) { forget(id) }
+            return nil
+        }
         // into the format Core Animation shows as it is
         return Self.redraw(jpeg, side: jpeg.width, crop: false)
     }
@@ -178,10 +183,14 @@ final class GridTiles: @unchecked Sendable {
         return writeMini(id, mini)
     }
 
-    /// The index and the mapping, after a batch was stored.
-    func flush() {
-        saveIndex()
-        remap()
+    /// The index and the mapping, after a batch was stored. Runs off the main
+    /// thread and coalesces full `index.json` writes until `immediate` or >=960
+    /// new tiles so 100k-photo tile fills never stall `@MainActor`.
+    func flush(immediate: Bool = false) {
+        persistQueue.async { [self] in
+            remap()
+            saveIndex(force: immediate)
+        }
     }
 
     /// Makes what is missing for `ids` (newest first), in the background.
@@ -189,9 +198,8 @@ final class GridTiles: @unchecked Sendable {
     func build(_ ids: [String]) {
         building?.cancel()
         building = Task.detached(priority: .utility) { [self] in
-            let missing = ids.reversed().filter { id in
-                self.lock.withLock { self.slots[id] == nil } || !FileManager.default.fileExists(atPath: self.sharpURL(id).path)
-            }
+            let known = self.lock.withLock { Set(self.slots.keys) }
+            let missing = ids.reversed().filter { !known.contains($0) }
             guard !missing.isEmpty else { return }
             self.log.info("grid tiles: making \(missing.count)")
             let started = Date()
@@ -206,11 +214,11 @@ final class GridTiles: @unchecked Sendable {
                 for await ok in group {
                     if Task.isCancelled { group.cancelAll(); break }
                     if ok { made += 1 }
-                    if made % 500 == 0 { self.saveIndex(); self.remap() }
+                    if made > 0, made % 500 == 0 { self.saveIndex(force: false); self.remap() }
                     next()
                 }
             }
-            self.saveIndex()
+            self.saveIndex(force: true)
             self.remap()
             self.log.info("grid tiles: made \(made) of \(missing.count) in \(Date().timeIntervalSince(started), format: .fixed(precision: 1)) s")
         }
@@ -257,6 +265,7 @@ final class GridTiles: @unchecked Sendable {
             } catch { return false }
             slots[id] = slot
             dirty = true
+            dirtyCount += 1
             return true
         }
     }
@@ -293,16 +302,21 @@ final class GridTiles: @unchecked Sendable {
 
     private func forget(_ id: String) {
         lock.withLock {
-            if let slot = slots.removeValue(forKey: id) { free.append(slot); dirty = true }
+            if let slot = slots.removeValue(forKey: id) {
+                free.append(slot)
+                dirty = true
+                dirtyCount += 1
+            }
         }
         ram.removeObject(forKey: id as NSString)
         try? FileManager.default.removeItem(at: sharpURL(id))
     }
 
-    private func saveIndex() {
+    private func saveIndex(force: Bool = true) {
         let snapshot: [String: Int]? = lock.withLock {
-            guard dirty else { return nil }
+            guard dirty, (force || dirtyCount >= 960) else { return nil }
             dirty = false
+            dirtyCount = 0
             return slots
         }
         guard let snapshot, let data = try? JSONEncoder().encode(snapshot) else { return }
@@ -312,7 +326,7 @@ final class GridTiles: @unchecked Sendable {
     // MARK: Pixels
 
     private func sharpURL(_ id: String) -> URL {
-        let safe = String(id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "_" })
+        let safe = MediaStore.safe(id)
         return sharpDirectory.appendingPathComponent(String(safe.prefix(2)), isDirectory: true)
             .appendingPathComponent(safe + ".jpg")
     }

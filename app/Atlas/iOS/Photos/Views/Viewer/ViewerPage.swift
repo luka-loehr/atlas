@@ -75,19 +75,32 @@ struct ZoomablePhoto: View {
             if let img = await MediaCache.shared.loadFull(f, maxPixel: 2800), !Task.isCancelled { image = img }
         }
         .task(id: full) {
-            // 1) the grid's 512 thumb is already cached → show the photo (blurry)
-            //    INSTANTLY instead of a grey wait, even on bad internet / offline
-            if image == nil, let t = thumb {
-                if let c = MediaCache.shared.cached(t) { image = c }
-                else if let img = await MediaCache.shared.load(t), image == nil { image = img }
+            if let p = preview, let c = MediaCache.shared.cached(p, maxPixel: previewPixels) {
+                if image !== c { image = c }
+                return
             }
-            // 2) sharpen to the 2048 preview
-            if let p = preview {
-                if let c = MediaCache.shared.cached(p, maxPixel: previewPixels) {
-                    if image !== c { image = c }
-                } else if let img = await MediaCache.shared.load(p, maxPixel: previewPixels) {
-                    image = img
+            if image == nil, let t = thumb, let c = MediaCache.shared.cached(t) {
+                image = c
+            }
+            // Start the 2048 preview immediately instead of waiting for `/thumb/512`
+            // (which is purged from disk on iOS once GridTiles completes); race any
+            // available thumbnail only as a fast placeholder while preview loads.
+            async let previewTask: UIImage? = {
+                guard let p = preview else { return nil }
+                return await MediaCache.shared.load(p, maxPixel: previewPixels)
+            }()
+            if image == nil, let t = thumb {
+                let thumbTask = Task { await MediaCache.shared.load(t) }
+                if let sharp = await previewTask {
+                    thumbTask.cancel()
+                    if !Task.isCancelled { image = sharp }
+                    return
                 }
+                if let fallback = await thumbTask.value, !Task.isCancelled, image == nil {
+                    image = fallback
+                }
+            } else if let sharp = await previewTask, !Task.isCancelled {
+                image = sharp
             }
         }
     }

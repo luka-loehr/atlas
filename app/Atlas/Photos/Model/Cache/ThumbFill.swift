@@ -157,8 +157,11 @@ final class ThumbFill {
                     if networkDown == nil { next() }
                 }
             }
-            if Self.tiles { GridTiles.shared.flush() }
-            guard !Task.isCancelled, generation == gen else { return }
+            if Self.tiles { GridTiles.shared.flush(immediate: networkDown != nil) }
+            guard !Task.isCancelled, generation == gen else {
+                if Self.tiles { GridTiles.shared.flush(immediate: true) }
+                return
+            }
             refreshCounts()
             if let networkDown {
                 log.info("thumb fill paused: \(networkDown, privacy: .public)")
@@ -171,6 +174,7 @@ final class ThumbFill {
             // the next refresh instead of hammering the server now
             next = batch.endIndex
         }
+        if Self.tiles { GridTiles.shared.flush(immediate: true) }
         refreshCounts()
         paused = nil
         log.info("thumb fill finished: \(self.stored)/\(self.total), \(self.failed) failed")
