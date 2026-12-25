@@ -56,6 +56,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
         23,
         include_str!("../../../db/migrations/0023_graph_search_indexes.sql"),
     ),
+    (
+        24,
+        include_str!("../../../db/migrations/0024_runtime_hotpath_indexes.sql"),
+    ),
 ];
 
 /// Connection settings, in order of precedence:

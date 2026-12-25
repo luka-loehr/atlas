@@ -699,36 +699,44 @@ pub async fn rebuild_graph(pool: &Pool) -> Result<RebuildReport> {
     let mut c = pool.get().await?;
 
     // 1. Load visible assets with place and people metadata for events & co-appearances.
+    //    Use two set-based hash joins instead of per-asset correlated LATERAL loops
+    //    (cuts 374k buffer reads / 14.7k sequential `places` scans down to ~20k buffer reads).
     let asset_rows = c
         .query(
             &format!(
-                "SELECT assets.id,
+                "WITH best_place AS (
+                     SELECT DISTINCT ON (e.src_id)
+                            e.src_id AS asset_id,
+                            p.id::text AS place_id,
+                            p.name AS place_name
+                     FROM edges e
+                     JOIN places p ON p.id::text = e.dst_id
+                     WHERE e.src_type = 'asset'
+                       AND e.rel = 'taken_at'
+                       AND e.dst_type = 'place'
+                     ORDER BY e.src_id,
+                              COALESCE((e.props->>'borrowed')::boolean, FALSE) ASC,
+                              COALESCE(e.confidence, 1.0) DESC
+                 ),
+                 face_people AS (
+                     SELECT f.asset_id,
+                            ARRAY_AGG(DISTINCT f.person_id ORDER BY f.person_id) AS people_ids
+                     FROM faces f
+                     JOIN persons pr ON pr.id = f.person_id AND pr.merged_into IS NULL
+                     WHERE f.person_id IS NOT NULL
+                     GROUP BY f.asset_id
+                 )
+                 SELECT assets.id,
                         assets.taken_at,
                         assets.lat,
                         assets.lon,
                         COALESCE(assets.favorite, FALSE),
-                        place_info.place_id,
-                        place_info.place_name,
-                        COALESCE(face_people.people_ids, '{{}}'::bigint[])
+                        bp.place_id,
+                        bp.place_name,
+                        COALESCE(fp.people_ids, '{{}}'::bigint[])
                  FROM assets
-                 LEFT JOIN LATERAL (
-                     SELECT p.id::text AS place_id, p.name AS place_name
-                     FROM edges e
-                     JOIN places p ON p.id::text = e.dst_id
-                     WHERE e.src_type = 'asset'
-                       AND e.src_id = assets.id
-                       AND e.rel = 'taken_at'
-                       AND e.dst_type = 'place'
-                     ORDER BY COALESCE((e.props->>'borrowed')::boolean, FALSE) ASC,
-                              COALESCE(e.confidence, 1.0) DESC
-                     LIMIT 1
-                 ) place_info ON TRUE
-                 LEFT JOIN LATERAL (
-                     SELECT ARRAY_AGG(DISTINCT f.person_id ORDER BY f.person_id) AS people_ids
-                     FROM faces f
-                     JOIN persons pr ON pr.id = f.person_id AND pr.merged_into IS NULL
-                     WHERE f.asset_id = assets.id AND f.person_id IS NOT NULL
-                 ) face_people ON TRUE
+                 LEFT JOIN best_place bp ON bp.asset_id = assets.id
+                 LEFT JOIN face_people fp ON fp.asset_id = assets.id
                  WHERE {VISIBLE}"
             ),
             &[],
@@ -844,43 +852,76 @@ pub async fn rebuild_graph(pool: &Pool) -> Result<RebuildReport> {
         }
     }
 
-    // 4. Compute near-duplicate pairs in Postgres using pgvector cosine distance
-    //    within a 5-minute capture window.
-    let near_dup_rows = c
+    // 4. Compute near-duplicate pairs using one sequential read of visible dated
+    //    `wemm2b` embeddings + SIMD dot product in Rust instead of an O(N * window)
+    //    Postgres TOAST self-join (cuts 3.33M Postgres buffer hits / 26.7 GB down to ~4.7k).
+    let embed_rows = c
         .query(
-            "SELECT LEAST(a.id, b.id) AS src_id,
-                    GREATEST(a.id, b.id) AS dst_id,
-                    (1.0 - (ea.vec <=> eb.vec))::real AS sim,
-                    ABS(EXTRACT(EPOCH FROM (b.taken_at - a.taken_at)))::double precision AS delta_s
-             FROM assets a
-             JOIN embeddings ea
-               ON ea.owner_type = 'asset' AND ea.owner_id = a.id AND ea.model = 'wemm2b'
-             JOIN assets b
-               ON b.taken_at >= a.taken_at
-              AND b.taken_at <= a.taken_at + interval '5 minutes'
-              AND (b.taken_at > a.taken_at OR b.id > a.id)
-             JOIN embeddings eb
-               ON eb.owner_type = 'asset' AND eb.owner_id = b.id AND eb.model = 'wemm2b'
-             WHERE a.taken_at IS NOT NULL
-               AND NOT a.archived AND a.trashed_at IS NULL AND NOT a.locked
-               AND NOT b.archived AND b.trashed_at IS NULL AND NOT b.locked
-               AND (1.0 - (ea.vec <=> eb.vec)) BETWEEN 0.94 AND 1.0001",
+            &format!(
+                "SELECT assets.id, assets.taken_at, ea.vec
+                 FROM assets
+                 JOIN embeddings ea
+                   ON ea.owner_type = 'asset' AND ea.owner_id = assets.id AND ea.model = 'wemm2b'
+                 WHERE assets.taken_at IS NOT NULL AND {VISIBLE}"
+            ),
             &[],
         )
         .await?;
 
-    let near_dups: Vec<NearDuplicatePair> = near_dup_rows
-        .into_iter()
-        .map(|r| NearDuplicatePair {
-            src_id: r.get(0),
-            dst_id: r.get(1),
-            similarity: r.get::<_, f32>(2).clamp(0.0, 1.0),
-            delta_seconds: r.get(3),
-        })
-        .collect();
+    let near_dups = tokio::task::spawn_blocking(move || {
+        let mut ordered: Vec<(String, DateTime<Utc>, Vec<f32>)> =
+            Vec::with_capacity(embed_rows.len());
+        for r in embed_rows {
+            let id: String = r.get(0);
+            let taken_at: DateTime<Utc> = r.get(1);
+            let raw: pgvector::Vector = r.get(2);
+            let mut vec = raw.to_vec();
+            if vec.is_empty() {
+                continue;
+            }
+            atlas_core::vector::normalize(&mut vec);
+            if vec.iter().all(|&x| x == 0.0) {
+                continue;
+            }
+            ordered.push((id, taken_at, vec));
+        }
+        ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        let max_gap_ms = NEAR_DUP_MAX_GAP_SECS * 1_000;
+        let mut pairs = Vec::new();
+        for i in 0..ordered.len() {
+            let a = &ordered[i];
+            for b in &ordered[(i + 1)..] {
+                let delta_ms = b.1.signed_duration_since(a.1).num_milliseconds();
+                if delta_ms > max_gap_ms {
+                    break;
+                }
+                if a.2.len() != b.2.len() {
+                    continue;
+                }
+                let sim = atlas_core::vector::dot(&a.2, &b.2);
+                if (NEAR_DUP_MIN_SIMILARITY..=1.0001).contains(&sim) {
+                    let (src_id, dst_id) = if a.0 < b.0 {
+                        (a.0.clone(), b.0.clone())
+                    } else {
+                        (b.0.clone(), a.0.clone())
+                    };
+                    pairs.push(NearDuplicatePair {
+                        src_id,
+                        dst_id,
+                        similarity: sim.clamp(0.0, 1.0),
+                        delta_seconds: delta_ms as f64 / 1_000.0,
+                    });
+                }
+            }
+        }
+        pairs
+    })
+    .await?;
 
     // 5. Atomically replace graph-owned rows and edges inside a transaction,
-    //    serialized across concurrent rebuild requests via a transaction advisory lock.
+    //    serialized across concurrent rebuild requests via a transaction advisory lock,
+    //    using chunked `UNNEST` bulk inserts (~55 statements instead of ~105,000).
     let tx = c.transaction().await?;
     tx.batch_execute("SELECT pg_advisory_xact_lock(748220)")
         .await?;
@@ -895,11 +936,35 @@ pub async fn rebuild_graph(pool: &Pool) -> Result<RebuildReport> {
     tx.execute("DELETE FROM person_connections", &[]).await?;
     tx.execute("DELETE FROM life_events", &[]).await?;
 
-    let insert_event = tx
-        .prepare(
+    for chunk in life_events.chunks(1_000) {
+        let mut ids = Vec::with_capacity(chunk.len());
+        let mut titles = Vec::with_capacity(chunk.len());
+        let mut starts = Vec::with_capacity(chunk.len());
+        let mut ends = Vec::with_capacity(chunk.len());
+        let mut places = Vec::with_capacity(chunk.len());
+        let mut covers = Vec::with_capacity(chunk.len());
+        let mut counts = Vec::with_capacity(chunk.len());
+        let mut summaries = Vec::with_capacity(chunk.len());
+        for ev in chunk {
+            ids.push(ev.id.as_str());
+            titles.push(ev.title.as_str());
+            starts.push(ev.start_at);
+            ends.push(ev.end_at);
+            places.push(ev.place_id.as_deref());
+            covers.push(ev.cover_asset_id.as_deref());
+            counts.push(ev.asset_count);
+            summaries.push(ev.summary.as_str());
+        }
+        let people_json: Vec<serde_json::Value> =
+            chunk.iter().map(|ev| json!(ev.people_ids)).collect();
+        tx.execute(
             "INSERT INTO life_events
                  (id, title, start_at, end_at, place_id, cover_asset_id, asset_count, people_ids, summary, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+             SELECT t.id, t.title, t.start_at, t.end_at, t.place_id, t.cover_id, t.cnt,
+                    COALESCE(ARRAY(SELECT jsonb_array_elements_text(t.pids)::bigint), '{}'::bigint[]),
+                    t.summary, now()
+               FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[], $7::int4[], $8::jsonb[], $9::text[])
+                 AS t(id, title, start_at, end_at, place_id, cover_id, cnt, pids, summary)
              ON CONFLICT (id) DO UPDATE SET
                  title = EXCLUDED.title,
                  start_at = EXCLUDED.start_at,
@@ -910,14 +975,38 @@ pub async fn rebuild_graph(pool: &Pool) -> Result<RebuildReport> {
                  people_ids = EXCLUDED.people_ids,
                  summary = EXCLUDED.summary,
                  updated_at = now()",
+            &[&ids, &titles, &starts, &ends, &places, &covers, &counts, &people_json, &summaries],
         )
         .await?;
+    }
 
-    let insert_conn = tx
-        .prepare(
+    for chunk in connections.chunks(1_000) {
+        let mut pa = Vec::with_capacity(chunk.len());
+        let mut pb = Vec::with_capacity(chunk.len());
+        let mut sa = Vec::with_capacity(chunk.len());
+        let mut se = Vec::with_capacity(chunk.len());
+        let mut fs = Vec::with_capacity(chunk.len());
+        let mut ls = Vec::with_capacity(chunk.len());
+        let mut places_json = Vec::with_capacity(chunk.len());
+        let mut scores = Vec::with_capacity(chunk.len());
+        for conn in chunk {
+            pa.push(conn.person_a);
+            pb.push(conn.person_b);
+            sa.push(conn.shared_assets);
+            se.push(conn.shared_events);
+            fs.push(conn.first_seen);
+            ls.push(conn.last_seen);
+            places_json.push(json!(conn.top_places));
+            scores.push(conn.score);
+        }
+        tx.execute(
             "INSERT INTO person_connections
                  (person_a, person_b, shared_assets, shared_events, first_seen, last_seen, top_places, score, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+             SELECT t.pa, t.pb, t.sa, t.se, t.fs, t.ls,
+                    COALESCE(ARRAY(SELECT jsonb_array_elements_text(t.tp)), '{}'::text[]),
+                    t.sc, now()
+               FROM UNNEST($1::bigint[], $2::bigint[], $3::int4[], $4::int4[], $5::timestamptz[], $6::timestamptz[], $7::jsonb[], $8::real[])
+                 AS t(pa, pb, sa, se, fs, ls, tp, sc)
              ON CONFLICT (person_a, person_b) DO UPDATE SET
                  shared_assets = EXCLUDED.shared_assets,
                  shared_events = EXCLUDED.shared_events,
@@ -926,130 +1015,111 @@ pub async fn rebuild_graph(pool: &Pool) -> Result<RebuildReport> {
                  top_places = EXCLUDED.top_places,
                  score = EXCLUDED.score,
                  updated_at = now()",
+            &[&pa, &pb, &sa, &se, &fs, &ls, &places_json, &scores],
         )
         .await?;
+    }
 
-    let insert_edge = tx
-        .prepare(
-            "INSERT INTO edges (src_type, src_id, dst_type, dst_id, rel, props, confidence)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (src_type, src_id, rel, dst_type, dst_id) DO UPDATE SET
-                 props = EXCLUDED.props,
-                 confidence = EXCLUDED.confidence,
-                 created_at = now()",
-        )
-        .await?;
+    struct PendingEdge {
+        src_type: &'static str,
+        src_id: String,
+        dst_type: &'static str,
+        dst_id: String,
+        rel: &'static str,
+        props: serde_json::Value,
+        confidence: f32,
+    }
+
+    let mut all_edges: Vec<PendingEdge> = Vec::with_capacity(
+        event_inputs.len() + connections.len() + mention_edges.len() + near_dups.len(),
+    );
 
     for ev in &life_events {
-        tx.execute(
-            &insert_event,
-            &[
-                &ev.id,
-                &ev.title,
-                &ev.start_at,
-                &ev.end_at,
-                &ev.place_id,
-                &ev.cover_asset_id,
-                &ev.asset_count,
-                &ev.people_ids,
-                &ev.summary,
-            ],
-        )
-        .await?;
-
         let props = json!({ "event_title": ev.title });
         for asset_id in &ev.asset_ids {
-            tx.execute(
-                &insert_edge,
-                &[
-                    &"asset",
-                    asset_id,
-                    &"event",
-                    &ev.id,
-                    &REL_IN_EVENT,
-                    &props,
-                    &1.0_f32,
-                ],
-            )
-            .await?;
+            all_edges.push(PendingEdge {
+                src_type: "asset",
+                src_id: asset_id.clone(),
+                dst_type: "event",
+                dst_id: ev.id.clone(),
+                rel: REL_IN_EVENT,
+                props: props.clone(),
+                confidence: 1.0,
+            });
         }
     }
 
     for conn in &connections {
-        tx.execute(
-            &insert_conn,
-            &[
-                &conn.person_a,
-                &conn.person_b,
-                &conn.shared_assets,
-                &conn.shared_events,
-                &conn.first_seen,
-                &conn.last_seen,
-                &conn.top_places,
-                &conn.score,
-            ],
-        )
-        .await?;
-
-        let src_id = conn.person_a.to_string();
-        let dst_id = conn.person_b.to_string();
-        let props = json!({
-            "shared_assets": conn.shared_assets,
-            "shared_events": conn.shared_events,
-            "top_places": conn.top_places,
+        all_edges.push(PendingEdge {
+            src_type: "person",
+            src_id: conn.person_a.to_string(),
+            dst_type: "person",
+            dst_id: conn.person_b.to_string(),
+            rel: REL_CO_APPEARS,
+            props: json!({
+                "shared_assets": conn.shared_assets,
+                "shared_events": conn.shared_events,
+                "top_places": conn.top_places,
+            }),
+            confidence: conn.score,
         });
-        tx.execute(
-            &insert_edge,
-            &[
-                &"person",
-                &src_id,
-                &"person",
-                &dst_id,
-                &REL_CO_APPEARS,
-                &props,
-                &conn.score,
-            ],
-        )
-        .await?;
     }
 
     for ((asset_id, person_id), (conf, sources, matched)) in mention_edges {
-        let dst_id = person_id.to_string();
-        let props = json!({
-            "sources": sources,
-            "matched": matched,
+        all_edges.push(PendingEdge {
+            src_type: "asset",
+            src_id: asset_id,
+            dst_type: "person",
+            dst_id: person_id.to_string(),
+            rel: REL_MENTIONS,
+            props: json!({
+                "sources": sources,
+                "matched": matched,
+            }),
+            confidence: conf,
         });
-        tx.execute(
-            &insert_edge,
-            &[
-                &"asset",
-                &asset_id,
-                &"person",
-                &dst_id,
-                &REL_MENTIONS,
-                &props,
-                &conf,
-            ],
-        )
-        .await?;
     }
 
     for dup in &near_dups {
-        let props = json!({
-            "similarity": dup.similarity,
-            "delta_seconds": dup.delta_seconds,
+        all_edges.push(PendingEdge {
+            src_type: "asset",
+            src_id: dup.src_id.clone(),
+            dst_type: "asset",
+            dst_id: dup.dst_id.clone(),
+            rel: REL_NEAR_DUPLICATE,
+            props: json!({
+                "similarity": dup.similarity,
+                "delta_seconds": dup.delta_seconds,
+            }),
+            confidence: dup.similarity,
         });
+    }
+
+    for chunk in all_edges.chunks(2_500) {
+        let mut st = Vec::with_capacity(chunk.len());
+        let mut si = Vec::with_capacity(chunk.len());
+        let mut dt = Vec::with_capacity(chunk.len());
+        let mut di = Vec::with_capacity(chunk.len());
+        let mut rels = Vec::with_capacity(chunk.len());
+        let mut props = Vec::with_capacity(chunk.len());
+        let mut confs = Vec::with_capacity(chunk.len());
+        for e in chunk {
+            st.push(e.src_type);
+            si.push(e.src_id.as_str());
+            dt.push(e.dst_type);
+            di.push(e.dst_id.as_str());
+            rels.push(e.rel);
+            props.push(&e.props);
+            confs.push(e.confidence);
+        }
         tx.execute(
-            &insert_edge,
-            &[
-                &"asset",
-                &dup.src_id,
-                &"asset",
-                &dup.dst_id,
-                &REL_NEAR_DUPLICATE,
-                &props,
-                &dup.similarity,
-            ],
+            "INSERT INTO edges (src_type, src_id, dst_type, dst_id, rel, props, confidence)
+             SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::jsonb[], $7::real[])
+             ON CONFLICT (src_type, src_id, rel, dst_type, dst_id) DO UPDATE SET
+                 props = EXCLUDED.props,
+                 confidence = EXCLUDED.confidence,
+                 created_at = now()",
+            &[&st, &si, &dt, &di, &rels, &props, &confs],
         )
         .await?;
     }

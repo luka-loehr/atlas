@@ -2,6 +2,7 @@
 //! domain-specific `assets` (`media` bucket) and `drive_folders`/`drive_files`
 //! (`files` bucket) tables.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use atlas_core::queue;
@@ -11,9 +12,43 @@ use tokio_postgres::Client;
 use crate::drive::mime_for;
 use crate::{ApiResult, App, util};
 
+fn clean_drive_segment(raw: &str) -> String {
+    raw.trim_matches('/').replace('/', "-")
+}
+
+fn resolve_drive_key_from_map(
+    folders: &HashMap<i64, (Option<i64>, String)>,
+    folder_id: Option<i64>,
+    name: &str,
+) -> String {
+    let clean_file = clean_drive_segment(name);
+    let Some(mut cur) = folder_id else {
+        return clean_file;
+    };
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    while let Some((parent, seg)) = folders.get(&cur) {
+        let clean = clean_drive_segment(seg);
+        if !clean.is_empty() {
+            parts.push(clean);
+        }
+        depth += 1;
+        if depth > 256 {
+            break;
+        }
+        match *parent {
+            Some(pid) => cur = pid,
+            None => break,
+        }
+    }
+    parts.reverse();
+    parts.push(clean_file);
+    parts.join("/")
+}
+
 /// Computes the canonical `files` bucket key for `(folder_id, name)`.
 pub async fn drive_key_for(c: &Client, folder_id: Option<i64>, name: &str) -> ApiResult<String> {
-    let clean_file = name.trim_matches('/').replace('/', "-");
+    let clean_file = clean_drive_segment(name);
     let Some(fid) = folder_id else {
         return Ok(clean_file);
     };
@@ -31,7 +66,7 @@ pub async fn drive_key_for(c: &Client, folder_id: Option<i64>, name: &str) -> Ap
         .await?;
     let mut parts: Vec<String> = rows
         .iter()
-        .map(|r| r.get::<_, String>(0).trim_matches('/').replace('/', "-"))
+        .map(|r| clean_drive_segment(&r.get::<_, String>(0)))
         .filter(|s| !s.is_empty())
         .collect();
     parts.push(clean_file);
@@ -191,10 +226,114 @@ pub async fn sync_drive_file_to_objects(app: &App, drive_file_id: i64) -> ApiRes
 }
 
 /// Re-syncs all `drive_files` rows in `files` bucket after bulk folder rename/move/trash/restore.
+/// Uses a single pooled transaction and chunked set-based `UNNEST` queries instead of `4 * N`
+/// per-file pool checkouts and recursive CTE round-trips.
 pub async fn resync_drive_ids(app: &App, file_ids: &[i64]) -> ApiResult<()> {
-    for &id in file_ids {
-        sync_drive_file_to_objects(app, id).await?;
+    if file_ids.is_empty() {
+        return Ok(());
     }
+    if file_ids.len() == 1 {
+        return sync_drive_file_to_objects(app, file_ids[0]).await;
+    }
+
+    let mut c = app.pool.get().await?;
+    let tx = c.transaction().await?;
+
+    let folder_rows = tx
+        .query("SELECT id, parent_id, name FROM drive_folders", &[])
+        .await?;
+    let mut folder_map: HashMap<i64, (Option<i64>, String)> =
+        HashMap::with_capacity(folder_rows.len());
+    for r in folder_rows {
+        folder_map.insert(r.get(0), (r.get(1), r.get(2)));
+    }
+
+    let rows = tx
+        .query(
+            "SELECT id, folder_id, name, hash, size_bytes, mime, modified_at, trashed_at
+               FROM drive_files WHERE id = ANY($1)",
+            &[&file_ids],
+        )
+        .await?;
+
+    // Remove catalog entries for any IDs that were permanently deleted from `drive_files`.
+    tx.execute(
+        "DELETE FROM objects o
+          WHERE o.bucket = 'files'
+            AND o.drive_file_id = ANY($1)
+            AND NOT EXISTS (SELECT 1 FROM drive_files df WHERE df.id = o.drive_file_id)",
+        &[&file_ids],
+    )
+    .await?;
+
+    let now = Utc::now();
+    for chunk in rows.chunks(2_000) {
+        let n = chunk.len();
+        let mut ids = Vec::with_capacity(n);
+        let mut keys = Vec::with_capacity(n);
+        let mut hashes = Vec::with_capacity(n);
+        let mut etags = Vec::with_capacity(n);
+        let mut sizes = Vec::with_capacity(n);
+        let mut mimes = Vec::with_capacity(n);
+        let mut trashed = Vec::with_capacity(n);
+        let mut updated = Vec::with_capacity(n);
+
+        for r in chunk {
+            let drive_file_id: i64 = r.get(0);
+            let folder_id: Option<i64> = r.get(1);
+            let name: String = r.get(2);
+            let sha256: String = r.get(3);
+            let size_bytes: i64 = r.get(4);
+            let mime: Option<String> = r.get(5);
+            let modified_at: Option<DateTime<Utc>> = r.get(6);
+            let trashed_at: Option<DateTime<Utc>> = r.get(7);
+
+            let base_key = resolve_drive_key_from_map(&folder_map, folder_id, &name);
+            let key = if trashed_at.is_some() {
+                format!("{base_key}.trashed-{drive_file_id}")
+            } else {
+                base_key
+            };
+            let etag = format!("\"{}\"", &sha256[..sha256.len().min(32)]);
+            let content_type = mime.unwrap_or_else(|| mime_for(&name).to_string());
+
+            ids.push(drive_file_id);
+            keys.push(key);
+            hashes.push(sha256);
+            etags.push(etag);
+            sizes.push(size_bytes);
+            mimes.push(content_type);
+            trashed.push(trashed_at);
+            updated.push(modified_at.unwrap_or(now));
+        }
+
+        tx.execute(
+            "DELETE FROM objects o
+              USING UNNEST($1::bigint[], $2::text[]) AS t(fid, new_key)
+              WHERE o.bucket = 'files' AND o.drive_file_id = t.fid AND o.key <> t.new_key",
+            &[&ids, &keys],
+        )
+        .await?;
+
+        tx.execute(
+            "INSERT INTO objects (bucket, key, sha256, etag, size_bytes, content_type, drive_file_id, trashed_at, updated_at)
+             SELECT 'files', k, h, e, s, ct, fid, tr, up
+               FROM UNNEST($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::bigint[], $7::timestamptz[], $8::timestamptz[])
+                 AS t(k, h, e, s, ct, fid, tr, up)
+             ON CONFLICT (bucket, key) DO UPDATE
+               SET sha256 = EXCLUDED.sha256,
+                   etag = EXCLUDED.etag,
+                   size_bytes = EXCLUDED.size_bytes,
+                   content_type = EXCLUDED.content_type,
+                   drive_file_id = EXCLUDED.drive_file_id,
+                   trashed_at = EXCLUDED.trashed_at,
+                   updated_at = EXCLUDED.updated_at",
+            &[&keys, &hashes, &etags, &sizes, &mimes, &ids, &trashed, &updated],
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
     Ok(())
 }
 
@@ -307,4 +446,33 @@ pub async fn sync_asset_to_media_bucket(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_drive_key_from_map_matches_nested_and_sanitized_paths() {
+        let mut folders = HashMap::new();
+        folders.insert(1, (None, "Projects".to_string()));
+        folders.insert(2, (Some(1), "2026/Q4".to_string()));
+        folders.insert(3, (Some(2), "/Invoices/".to_string()));
+
+        assert_eq!(
+            resolve_drive_key_from_map(&folders, None, "readme.pdf"),
+            "readme.pdf"
+        );
+        assert_eq!(
+            resolve_drive_key_from_map(&folders, Some(3), "a/b.pdf"),
+            "Projects/2026-Q4/Invoices/a-b.pdf"
+        );
+
+        // Cycle defense terminates cleanly without infinite recursion.
+        let mut cyclic = HashMap::new();
+        cyclic.insert(10, (Some(11), "a".to_string()));
+        cyclic.insert(11, (Some(10), "b".to_string()));
+        let out = resolve_drive_key_from_map(&cyclic, Some(10), "doc.txt");
+        assert!(out.ends_with("/doc.txt"));
+    }
 }
