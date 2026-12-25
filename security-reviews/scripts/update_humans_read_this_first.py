@@ -6,17 +6,25 @@ data/timeline.json. With --check, fail if any of them is out of date."""
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 import review_lib as lib
 
 
-def outputs() -> dict[str, str]:
-    findings = lib.load_findings()
-    passes = lib.load_passes()
+def outputs(
+    findings: list[dict[str, Any]] | None = None,
+    passes: list[dict[str, Any]] | None = None,
+    timeline: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    loaded_findings = lib.load_findings() if findings is None else findings
+    loaded_passes = lib.load_passes() if passes is None else passes
+    loaded_timeline = lib.load_timeline() if timeline is None else timeline
     return {
-        "data/findings.json": lib.render_findings_json(findings),
-        "INDEX.md": lib.render_index(findings, passes),
-        "humans_read_this_first.html": lib.render_humans(findings, passes, lib.load_timeline()),
+        "data/findings.json": lib.render_findings_json(loaded_findings),
+        "INDEX.md": lib.render_index(loaded_findings, loaded_passes),
+        "humans_read_this_first.html": lib.render_humans(
+            loaded_findings, loaded_passes, loaded_timeline
+        ),
     }
 
 
