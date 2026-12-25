@@ -11,7 +11,8 @@
 //! whole library is scored three times, not once per place.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::VISIBLE;
+use super::search::vectors::Questions;
 use crate::{ApiResult, App, AppState, media};
 
 /// What a place's or a country's cover shows.
@@ -43,24 +45,91 @@ const MIN_SCORE: f32 = 0.0;
 /// Covers are worked out at most this often.
 const FRESH: Duration = Duration::from_secs(6 * 3600);
 
-/// The covers last worked out, and when.
-type Cached = Mutex<Option<(Instant, Arc<Value>)>>;
+/// The covers last worked out, and when, served lock-free to readers and
+/// refreshed in the background (stale-while-revalidate) once `FRESH` elapses.
+struct CoverCache {
+    slot: RwLock<Option<(Instant, Arc<Value>)>>,
+    refreshing: AtomicBool,
+    cold_init: Mutex<()>,
+    prompts: OnceLock<(Arc<Questions>, Arc<Questions>, Arc<Questions>)>,
+}
 
-fn cache() -> &'static Cached {
-    static CACHE: OnceLock<Cached> = OnceLock::new();
-    CACHE.get_or_init(Mutex::default)
+impl Default for CoverCache {
+    fn default() -> Self {
+        Self {
+            slot: RwLock::new(None),
+            refreshing: AtomicBool::new(false),
+            cold_init: Mutex::new(()),
+            prompts: OnceLock::new(),
+        }
+    }
+}
+
+struct RefreshReset<'a>(&'a AtomicBool);
+impl Drop for RefreshReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn cache() -> &'static CoverCache {
+    static CACHE: OnceLock<CoverCache> = OnceLock::new();
+    CACHE.get_or_init(CoverCache::default)
+}
+
+async fn pinned_prompts(
+    app: &App,
+) -> anyhow::Result<(Arc<Questions>, Arc<Questions>, Arc<Questions>)> {
+    if let Some(p) = cache().prompts.get() {
+        return Ok(p.clone());
+    }
+    let (travel, moment, bad) = tokio::try_join!(
+        app.ml.embed_text(TRAVEL),
+        app.ml.embed_text(MOMENT),
+        app.ml.embed_text(BAD)
+    )?;
+    let triple = (travel, moment, bad);
+    let _ = cache().prompts.set(triple.clone());
+    Ok(triple)
 }
 
 /// `{ "places": {id: asset}, "countries": {cc: asset}, "years": {year: asset} }`
 pub async fn list(State(app): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
-    let mut slot = cache().lock().await;
-    if let Some((at, covers)) = slot.as_ref()
-        && at.elapsed() < FRESH
-    {
+    let state = cache();
+    let cached = state.slot.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some((at, covers)) = cached {
+        if at.elapsed() >= FRESH
+            && state
+                .refreshing
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let bg_app = app.clone();
+            tokio::spawn(async move {
+                let _reset = RefreshReset(&cache().refreshing);
+                match pick(&bg_app).await {
+                    Ok(fresh) => {
+                        *cache().slot.write().unwrap_or_else(|e| e.into_inner()) =
+                            Some((Instant::now(), Arc::new(fresh)));
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "background covers refresh failed, serving last good snapshot: {e:#}"
+                        );
+                    }
+                }
+            });
+        }
+        return Ok(media::json_validated(&headers, covers.as_ref()));
+    }
+
+    // Cold start only: coalesce concurrent initial callers behind one build.
+    let _guard = state.cold_init.lock().await;
+    if let Some((_, covers)) = state.slot.read().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok(media::json_validated(&headers, covers.as_ref()));
     }
     let covers = Arc::new(pick(&app).await?);
-    *slot = Some((Instant::now(), covers.clone()));
+    *state.slot.write().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), covers.clone()));
     Ok(media::json_validated(&headers, covers.as_ref()))
 }
 
@@ -123,34 +192,36 @@ async fn pick(app: &App) -> anyhow::Result<Value> {
             }
         })
         .collect();
-    let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
-    let (travel, moment, bad) = tokio::try_join!(
-        app.ml.embed_text(TRAVEL),
-        app.ml.embed_text(MOMENT),
-        app.ml.embed_text(BAD)
-    )?;
-    let vectors = &app.ml.vectors;
-    let (travel, moment, bad) = tokio::try_join!(
-        vectors.scores(&app.pool, travel, ids.clone()),
-        vectors.scores(&app.pool, moment, ids.clone()),
-        vectors.scores(&app.pool, bad, ids),
-    )?;
+    let ids: Arc<[String]> = candidates
+        .iter()
+        .map(|c| c.id.clone())
+        .collect::<Vec<_>>()
+        .into();
+    let (travel_q, moment_q, bad_q) = pinned_prompts(app).await?;
+    let mut batch = app
+        .ml
+        .vectors
+        .scores_batch(&app.pool, vec![travel_q, moment_q, bad_q], ids)
+        .await?;
+    let bad = batch.pop().unwrap_or_default();
+    let moment = batch.pop().unwrap_or_default();
+    let travel = batch.pop().unwrap_or_default();
 
-    let score = |c: &Candidate, good: &HashMap<String, f32>| -> Option<f32> {
-        let g = *good.get(&c.id)?;
-        let b = bad.get(&c.id).copied().unwrap_or(0.0);
+    let score = |idx: usize, c: &Candidate, good: &[Option<f32>]| -> Option<f32> {
+        let g = (*good.get(idx)?)?;
+        let b = bad.get(idx).and_then(|v| *v).unwrap_or(0.0);
         Some(g - BAD_WEIGHT * b - c.penalty + if c.favorite { FAVORITE_BONUS } else { 0.0 })
     };
     /// The best scored candidate of each group, leaving out `taken`.
     fn best<'a, K: std::hash::Hash + Eq + Clone>(
         candidates: &'a [Candidate],
         key: impl Fn(&'a Candidate) -> Option<K>,
-        score: impl Fn(&Candidate) -> Option<f32>,
+        score: impl Fn(usize, &Candidate) -> Option<f32>,
         taken: &HashSet<String>,
     ) -> HashMap<K, (f32, String)> {
         let mut top: HashMap<K, (f32, &str)> = HashMap::new();
-        for c in candidates {
-            let (Some(k), Some(s)) = (key(c), score(c)) else {
+        for (idx, c) in candidates.iter().enumerate() {
+            let (Some(k), Some(s)) = (key(c), score(idx, c)) else {
                 continue;
             };
             if taken.contains(&c.id) {
@@ -172,15 +243,20 @@ async fn pick(app: &App) -> anyhow::Result<Value> {
     let countries = best(
         &candidates,
         |c| c.country.clone(),
-        |c| score(c, &travel),
+        |idx, c| score(idx, c, &travel),
         &none,
     );
     let shown: HashSet<String> = countries.values().map(|(_, id)| id.clone()).collect();
-    let years = best(&candidates, |c| c.year, |c| score(c, &moment), &shown);
+    let years = best(
+        &candidates,
+        |c| c.year,
+        |idx, c| score(idx, c, &moment),
+        &shown,
+    );
     let places = best(
         &candidates,
         |c| c.place.clone(),
-        |c| score(c, &travel),
+        |idx, c| score(idx, c, &travel),
         &none,
     );
     tracing::info!(
