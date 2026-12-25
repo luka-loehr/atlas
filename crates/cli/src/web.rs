@@ -102,13 +102,3 @@ pub(crate) fn caddy_route_hosts() -> Vec<String> {
 pub(crate) fn tunnel_active() -> bool {
     ssh_ok("systemctl is-active --quiet cloudflared")
 }
-
-/// Does the wildcard DNS record resolve? (WARN-only doctor check.) A proxied
-/// wildcard hides the cfargotunnel CNAME behind Cloudflare's anycast IPs, so we
-/// simply confirm a probe host under the configured domain resolves to
-/// something.
-pub(crate) fn wildcard_dns_ok(domain: &str) -> bool {
-    ssh_ok(&format!(
-        "dig +short atlas-doctor.{domain} 2>/dev/null | grep -q ."
-    ))
-}
