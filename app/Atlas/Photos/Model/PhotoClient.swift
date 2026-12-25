@@ -44,16 +44,36 @@ struct AssetColumns: Codable, Sendable {
     /// photo taken at 18:00 in Bangkok shows 18:00, wherever the phone is.
     var assets: [Asset] {
         let count = min(id.count, t.count, w.count, h.count, v.count, d.count, f.count)
+        guard count > 0 else { return [] }
         let zone = TimeZone.current
-        return (0..<count).map { i in
-            let wall = TimeInterval(t[i])
-            let taken: Date? = t[i] > 0
-                ? Date(timeIntervalSince1970: wall - TimeInterval(zone.secondsFromGMT(for: Date(timeIntervalSince1970: wall))))
-                : nil
-            return Asset(id: id[i], type: v[i] == 1 ? "video" : "photo", takenAt: taken,
-                         width: w[i] > 0 ? w[i] : nil, height: h[i] > 0 ? h[i] : nil,
-                         durationS: v[i] == 1 ? d[i] : nil, favorite: f[i] == 1)
+        var cachedStart = -Double.infinity
+        var cachedEnd = -Double.infinity
+        var cachedOffset: TimeInterval = 0
+        var out: [Asset] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            let raw = t[i]
+            let taken: Date?
+            if raw > 0 {
+                let wall = TimeInterval(raw)
+                // Re-query TimeZone only when stepping outside the safe interior
+                // (>7200s away from any DST transition boundary) of the cached DST window.
+                if wall < cachedStart || wall >= cachedEnd {
+                    let probe = Date(timeIntervalSince1970: wall)
+                    cachedOffset = TimeInterval(zone.secondsFromGMT(for: probe))
+                    let next = zone.nextDaylightSavingTimeTransition(after: probe)?.timeIntervalSince1970 ?? .infinity
+                    cachedStart = wall
+                    cachedEnd = max(wall, next - 7200)
+                }
+                taken = Date(timeIntervalSince1970: wall - cachedOffset)
+            } else {
+                taken = nil
+            }
+            out.append(Asset(id: id[i], type: v[i] == 1 ? "video" : "photo", takenAt: taken,
+                             width: w[i] > 0 ? w[i] : nil, height: h[i] > 0 ? h[i] : nil,
+                             durationS: v[i] == 1 ? d[i] : nil, favorite: f[i] == 1))
         }
+        return out
     }
 }
 

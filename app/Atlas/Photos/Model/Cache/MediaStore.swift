@@ -147,23 +147,34 @@ final class MediaStore: @unchecked Sendable {
 
     // MARK: Paths
 
-    private static func safe(_ id: String) -> String {
-        String(id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "_" })
+    nonisolated static func safe(_ id: String) -> String {
+        let utf8 = id.utf8
+        if !utf8.isEmpty, utf8.allSatisfy({
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A)
+            || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2D || $0 == 0x5F
+        }) {
+            return id
+        }
+        return String(id.unicodeScalars.map {
+            CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "_"
+        })
     }
 
     /// 256 shard directories keep each directory small.
-    private static func shard(_ id: String) -> String { String(safe(id).prefix(2)) }
+    private static func shard(_ cleanID: String) -> String { String(cleanID.prefix(2)) }
 
     /// Where the grid thumbnail of `id` lives (whether or not it is there yet).
     func thumbURL(_ id: String) -> URL {
-        thumbDirectory.appendingPathComponent(Self.shard(id), isDirectory: true)
-            .appendingPathComponent(Self.safe(id) + ".webp")
+        let clean = Self.safe(id)
+        return thumbDirectory.appendingPathComponent(Self.shard(clean), isDirectory: true)
+            .appendingPathComponent(clean + ".webp")
     }
 
     private func budgetedURL(_ key: Key, ext: String) -> URL {
-        directory.appendingPathComponent(key.kind.rawValue, isDirectory: true)
-            .appendingPathComponent(Self.shard(key.id), isDirectory: true)
-            .appendingPathComponent("\(Self.safe(key.id)).\(ext)")
+        let clean = Self.safe(key.id)
+        return directory.appendingPathComponent(key.kind.rawValue, isDirectory: true)
+            .appendingPathComponent(Self.shard(clean), isDirectory: true)
+            .appendingPathComponent("\(clean).\(ext)")
     }
 
     private func makeParent(of url: URL) throws {
@@ -214,7 +225,7 @@ final class MediaStore: @unchecked Sendable {
         if key.kind == .thumb {
             let dest = thumbURL(key.id)
             do {
-                let shard = Self.shard(key.id)
+                let shard = Self.shard(Self.safe(key.id))
                 if !lock.withLock({ thumbShards.contains(shard) }) {
                     try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                     lock.withLock { _ = thumbShards.insert(shard) }

@@ -95,13 +95,19 @@ final class Library {
             loaded = true
             return
         }
-        await diskLoad?.value
-        guard !host.isEmpty, !refreshing else { return }
+        guard !host.isEmpty, !refreshing else {
+            await diskLoad?.value
+            return
+        }
         refreshing = true
         defer { refreshing = false }
         let client = client
+        // Overlap `/v1/timeline` network fetch with disk cache hydration instead
+        // of stalling the initial network round-trip behind 100+ monthly JSON reads.
+        async let freshTask = client.timelineIndex()
+        await diskLoad?.value
         do {
-            let fresh = try await client.timelineIndex()
+            let fresh = try await freshTask
             if !online { online = true }
             let known = Dictionary(uniqueKeysWithValues: index.map { ($0.key, $0.etag) })
             // a month cached without thumbhashes is fetched once more for them

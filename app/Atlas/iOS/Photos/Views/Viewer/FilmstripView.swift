@@ -242,6 +242,7 @@ struct FilmstripView: UIViewRepresentable {
         private let image = UIImageView()
         private var id: String?
         private var ticket: MediaCache.Ticket?
+        private var tileOp: Operation?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -265,7 +266,23 @@ struct FilmstripView: UIViewRepresentable {
         func show(_ id: String) {
             guard id != self.id else { return }
             ticket?.cancel()
+            ticket = nil
+            tileOp?.cancel()
+            tileOp = nil
             self.id = id
+            if let sharp = GridTiles.shared.cachedSharp(id) {
+                image.image = UIImage(cgImage: sharp)
+                return
+            }
+            if GridTiles.shared.has(id) {
+                image.image = GridTiles.shared.mini(id).map { UIImage(cgImage: $0) }
+                tileOp = GridTiles.shared.requestSharp(id) { [weak self] sharp in
+                    guard let self, self.id == id else { return }
+                    self.tileOp = nil
+                    if let sharp { self.image.image = UIImage(cgImage: sharp) }
+                }
+                return
+            }
             let pixels = Int(FilmstripView.height * 3)
             if let img = MediaCache.shared.gridImage(id: id, pixels: pixels) {
                 image.image = img
@@ -283,6 +300,8 @@ struct FilmstripView: UIViewRepresentable {
             super.prepareForReuse()
             ticket?.cancel()
             ticket = nil
+            tileOp?.cancel()
+            tileOp = nil
             id = nil
             image.image = nil
         }
