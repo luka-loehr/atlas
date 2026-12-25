@@ -323,11 +323,33 @@ export function zipTrailer(plan: ZipPlan, crcs: ArrayLike<number>): Uint8Array {
 
 // ---------------------------------------------------------------- stream
 
+type PrefetchedBody =
+  | { ok: true; body: ReadableStream<Uint8Array> | null }
+  | { ok: false; err: unknown };
+
+function prefetchEntry(
+  open: (index: number) => Promise<ReadableStream<Uint8Array> | null>,
+  index: number,
+  total: number,
+): Promise<PrefetchedBody> | null {
+  if (index >= total) return null;
+  return open(index).then(
+    (body) => ({ ok: true, body }),
+    (err) => ({ ok: false, err }),
+  );
+}
+
+async function cancelPrefetched(pending: Promise<PrefetchedBody> | null, reason?: unknown): Promise<void> {
+  if (!pending) return;
+  const res = await pending;
+  if (res.ok && res.body) await res.body.cancel(reason).catch(() => {});
+}
+
 /**
- * The archive as a stream. `open(i)` returns the body of entry `i`; it is
- * called only when the previous entry is done, so one object is read at a
- * time. A body shorter or longer than planned errors the stream (the length
- * already sent would be a lie).
+ * The archive as a stream. `open(i)` returns the body of entry `i` and
+ * pipelines `open(i + 1)` one entry ahead while `i` streams, hiding R2 TTFB
+ * across multi-hundred-photo archives while cancelling any prefetched stream
+ * cleanly if the client drops the connection.
  */
 export function zipStream(
   plan: ZipPlan,
@@ -336,6 +358,7 @@ export function zipStream(
   const crcs = new Uint32Array(plan.entries.length);
   let i = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let nextOpen: Promise<PrefetchedBody> | null = null;
   let crc = 0;
   let seen = 0;
   let done = false;
@@ -352,24 +375,51 @@ export function zipStream(
         }
         const e = plan.entries[i]!;
         if (!reader) {
-          const body = await open(i);
-          if (!body) throw new Error(`zip: entry ${i} is missing`);
-          reader = body.getReader();
+          const current = nextOpen ?? prefetchEntry(open, i, plan.entries.length)!;
+          nextOpen = null;
+          const opened = await current;
+          if (done) {
+            if (opened.ok && opened.body) await opened.body.cancel().catch(() => {});
+            return;
+          }
+          if (!opened.ok) throw opened.err;
+          if (!opened.body) throw new Error(`zip: entry ${i} is missing`);
+          reader = opened.body.getReader();
+          nextOpen = prefetchEntry(open, i + 1, plan.entries.length);
           crc = 0;
           seen = 0;
           controller.enqueue(localHeader(e));
           return;
         }
-        const r = await reader.read();
+        let r: ReadableStreamReadResult<Uint8Array>;
+        try {
+          r = await reader.read();
+        } catch (err) {
+          const pending = nextOpen;
+          nextOpen = null;
+          await cancelPrefetched(pending, err);
+          throw err;
+        }
         if (!r.done) {
           const chunk = r.value;
           seen += chunk.length;
-          if (seen > e.size) throw new Error(`zip: entry ${i} is longer than planned`);
+          if (seen > e.size) {
+            const pending = nextOpen;
+            nextOpen = null;
+            await reader.cancel().catch(() => {});
+            await cancelPrefetched(pending);
+            throw new Error(`zip: entry ${i} is longer than planned`);
+          }
           crc = crc32(crc, chunk);
           controller.enqueue(chunk);
           return;
         }
-        if (seen !== e.size) throw new Error(`zip: entry ${i} is shorter than planned`);
+        if (seen !== e.size) {
+          const pending = nextOpen;
+          nextOpen = null;
+          await cancelPrefetched(pending);
+          throw new Error(`zip: entry ${i} is shorter than planned`);
+        }
         crcs[i] = crc;
         reader = null;
         controller.enqueue(descriptor(e, crc));
@@ -377,7 +427,10 @@ export function zipStream(
       },
       async cancel(reason) {
         done = true;
+        const pending = nextOpen;
+        nextOpen = null;
         if (reader) await reader.cancel(reason).catch(() => {});
+        await cancelPrefetched(pending, reason);
       },
     },
     { highWaterMark: 0 },
@@ -386,9 +439,8 @@ export function zipStream(
 
 /**
  * The archive written into `out` when every CRC is known: headers from here,
- * the files piped straight from R2 into the output. No byte of a photo passes
- * through JavaScript, so a multi-GB album costs the Worker almost no CPU
- * (the Free plan allows 10 ms per request).
+ * the files piped straight from R2 into the output while prefetching the next
+ * R2 object's stream one entry ahead.
  */
 export async function zipPipe(
   plan: ZipPlan,
@@ -401,14 +453,27 @@ export async function zipPipe(
     w.releaseLock();
   };
   for (let i = 0; i < plan.entries.length; i++) {
-    const e = plan.entries[i]!;
-    if (e.crc === undefined) throw new Error("zip: zipPipe needs every CRC");
-    await write(localHeader(e));
-    const body = await open(i);
-    if (!body) throw new Error(`zip: entry ${i} is missing`);
-    await body.pipeTo(out, { preventClose: true });
+    if (plan.entries[i]!.crc === undefined) throw new Error("zip: zipPipe needs every CRC");
   }
-  const w = out.getWriter();
-  await w.write(zipTrailer(plan, plan.entries.map((e) => e.crc!)));
-  await w.close();
+  let nextOpen = prefetchEntry(open, 0, plan.entries.length);
+  try {
+    for (let i = 0; i < plan.entries.length; i++) {
+      const e = plan.entries[i]!;
+      const current = nextOpen ?? prefetchEntry(open, i, plan.entries.length)!;
+      nextOpen = prefetchEntry(open, i + 1, plan.entries.length);
+      await write(localHeader(e));
+      const opened = await current;
+      if (!opened.ok) throw opened.err;
+      if (!opened.body) throw new Error(`zip: entry ${i} is missing`);
+      await opened.body.pipeTo(out, { preventClose: true });
+    }
+    const w = out.getWriter();
+    await w.write(zipTrailer(plan, plan.entries.map((e) => e.crc!)));
+    await w.close();
+  } catch (err) {
+    const pending = nextOpen;
+    nextOpen = null;
+    await cancelPrefetched(pending, err);
+    throw err;
+  }
 }
