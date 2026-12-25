@@ -153,7 +153,17 @@ pub fn poster(path: &Path, hdr: bool) -> Result<Vec<u8>> {
     for seek in ["1", "0"] {
         let mut ffmpeg = Command::new("ffmpeg");
         ffmpeg
-            .args(["-v", "error", "-ss", seek, "-i"])
+            .args([
+                "-v",
+                "error",
+                "-threads",
+                "2",
+                "-filter_threads",
+                "2",
+                "-ss",
+                seek,
+                "-i",
+            ])
             .arg(path)
             .args(["-frames:v", "1"]);
         if hdr {

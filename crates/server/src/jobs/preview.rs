@@ -118,7 +118,16 @@ fn transcode(source: &Path, dest: &Path, probe: &Probe) -> Result<()> {
         (
             &[],
             &cpu_scale,
-            &["-c:v", "libx265", "-preset", "medium", "-crf", "26"],
+            &[
+                "-c:v",
+                "libx265",
+                "-preset",
+                "medium",
+                "-crf",
+                "26",
+                "-x265-params",
+                "pools=4:frame-threads=2",
+            ],
         ),
     ];
     let output = [
@@ -156,7 +165,16 @@ pub fn encode(
         // the GPU would need a filter the hardware path does not have.
         let mut ffmpeg = Command::new("ffmpeg");
         ffmpeg
-            .args(["-v", "error", "-y", "-noautorotate"])
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-threads",
+                "4",
+                "-filter_threads",
+                "2",
+                "-noautorotate",
+            ])
             .args(*decode)
             .arg("-i")
             .arg(source)
