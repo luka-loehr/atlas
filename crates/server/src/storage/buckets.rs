@@ -44,6 +44,40 @@ pub async fn list_buckets(app: &App, principal: &Principal) -> ApiResult<Vec<Buc
         .collect())
 }
 
+/// Lists bucket metadata (`name`, `created_at`, etc.) without scanning and
+/// summing the `objects` catalog, used by S3 `ListBuckets` (`GET /s3`) which
+/// only emits `<Name>` and `<CreationDate>`.
+pub async fn list_buckets_light(app: &App, principal: &Principal) -> ApiResult<Vec<BucketInfo>> {
+    principal.require_scope("read")?;
+    let c = app.pool.get().await?;
+    let rows = c
+        .query(
+            "SELECT b.name, b.kind, b.owner_account_id,
+                    0::bigint AS object_count,
+                    0::bigint AS total_bytes,
+                    b.quota_bytes, b.public_read, b.created_at
+               FROM buckets b
+              ORDER BY b.name ASC",
+            &[],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(bucket_from_row)
+        .filter(|b| principal.can_access_bucket(&b.name))
+        .collect())
+}
+
+/// `O(1)` primary-key existence + RBAC check for S3 `HeadBucket`,
+/// `GetBucketLocation`, and `GetBucketVersioning`.
+pub async fn require_bucket_exists(app: &App, principal: &Principal, name: &str) -> ApiResult<()> {
+    principal.require_bucket(name, "read")?;
+    if bucket_exists(app, name).await?.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
 pub async fn get_bucket(app: &App, principal: &Principal, name: &str) -> ApiResult<BucketInfo> {
     principal.require_bucket(name, "read")?;
     let c = app.pool.get().await?;
