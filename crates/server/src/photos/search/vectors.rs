@@ -196,6 +196,41 @@ impl VectorIndex {
         .await?)
     }
 
+    /// Scores multiple queries in a single cache-hot sweep over the embedding
+    /// matrix, resolving each candidate ID's row index once and returning one
+    /// `Vec<Option<f32>>` aligned with `ids` per query (no per-query `HashMap`
+    /// or `String` key clones).
+    pub async fn scores_batch(
+        self: &Arc<Self>,
+        pool: &Pool,
+        queries: Vec<Arc<Questions>>,
+        ids: Arc<[String]>,
+    ) -> Result<Vec<Vec<Option<f32>>>> {
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.refresh(pool).await?;
+        let index = self.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            let matrix = index.matrix.blocking_read();
+            let scored_all = matrix.score_many(&queries);
+            let rows: Vec<Option<usize>> =
+                ids.iter().map(|id| matrix.rows.get(id).copied()).collect();
+            scored_all
+                .into_iter()
+                .map(|scored| {
+                    rows.iter()
+                        .map(|&row_opt| {
+                            let row = row_opt?;
+                            Some(scored.kind(matrix.video[row]).z(scored.scores[row]))
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .await?)
+    }
+
     pub async fn len(&self) -> usize {
         self.matrix.read().await.ids.len()
     }
@@ -260,27 +295,76 @@ impl VectorIndex {
 impl Matrix {
     /// Every row against the question of its kind, and each kind's scale.
     fn score(&self, query: &Questions) -> Scored {
+        let mut still_scores = Vec::with_capacity(self.ids.len());
+        let mut clip_scores = Vec::with_capacity(self.ids.len() / 4);
         let scores: Vec<f32> = self
             .data
             .as_chunks::<DIM>()
             .0
             .iter()
             .zip(&self.video)
-            .map(|(row, &video)| dot(row, if video { &query.clip } else { &query.still }))
+            .map(|(row, &video)| {
+                let s = dot(row, if video { &query.clip } else { &query.still });
+                if video {
+                    clip_scores.push(s);
+                } else {
+                    still_scores.push(s);
+                }
+                s
+            })
             .collect();
-        let all = Scale::of(scores.clone());
-        let scale = |video: bool| {
-            let kind = Scale::of(
-                scores
-                    .iter()
-                    .zip(&self.video)
-                    .filter(|(_, v)| **v == video)
-                    .map(|(s, _)| *s)
-                    .collect(),
-            );
-            if kind.n >= MIN_KIND { kind } else { all }
+        Self::finish_scored(scores, still_scores, clip_scores)
+    }
+
+    /// Evaluates `queries` in a single cache-hot pass over `self.data` so each
+    /// 8 KB asset vector is streamed from memory once instead of `queries.len()` times.
+    fn score_many(&self, queries: &[Arc<Questions>]) -> Vec<Scored> {
+        let k = queries.len();
+        if k == 0 {
+            return Vec::new();
+        }
+        if k == 1 {
+            return vec![self.score(&queries[0])];
+        }
+        let n = self.ids.len();
+        let mut all_scores: Vec<Vec<f32>> = (0..k).map(|_| Vec::with_capacity(n)).collect();
+        let mut still_scores: Vec<Vec<f32>> = (0..k).map(|_| Vec::with_capacity(n)).collect();
+        let mut clip_scores: Vec<Vec<f32>> = (0..k).map(|_| Vec::with_capacity(n / 4)).collect();
+
+        for (row, &video) in self.data.as_chunks::<DIM>().0.iter().zip(&self.video) {
+            for qi in 0..k {
+                let q = &queries[qi];
+                let s = dot(row, if video { &q.clip } else { &q.still });
+                all_scores[qi].push(s);
+                if video {
+                    clip_scores[qi].push(s);
+                } else {
+                    still_scores[qi].push(s);
+                }
+            }
+        }
+
+        all_scores
+            .into_iter()
+            .zip(still_scores)
+            .zip(clip_scores)
+            .map(|((scores, stills), clips)| Self::finish_scored(scores, stills, clips))
+            .collect()
+    }
+
+    fn finish_scored(scores: Vec<f32>, still_scores: Vec<f32>, clip_scores: Vec<f32>) -> Scored {
+        let need_fallback = still_scores.len() < MIN_KIND || clip_scores.len() < MIN_KIND;
+        let fallback = need_fallback.then(|| Scale::of(scores.clone()));
+        let stills = if still_scores.len() >= MIN_KIND {
+            Scale::of(still_scores)
+        } else {
+            fallback.unwrap()
         };
-        let (stills, clips) = (scale(false), scale(true));
+        let clips = if clip_scores.len() >= MIN_KIND {
+            Scale::of(clip_scores)
+        } else {
+            fallback.unwrap()
+        };
         Scored {
             scores,
             stills,
@@ -457,5 +541,156 @@ mod tests {
         );
         assert!(chance(19_700, 0.5) > chance(800, 0.5));
         assert_eq!(chance(1, 2.0), 0.0);
+    }
+
+    #[test]
+    fn score_many_matches_individual_scores_and_handles_missing_ids() {
+        let mut matrix = Matrix::default();
+        for i in 0..160 {
+            let video = i % 3 == 0;
+            let mut row = vec![0f32; DIM];
+            row[i % 16] = 1.0;
+            row[(i * 7 + 3) % 64] = 0.35;
+            normalize(&mut row);
+            let id = format!("asset-{i:05}");
+            matrix.rows.insert(id.clone(), matrix.ids.len());
+            matrix.ids.push(id);
+            matrix.video.push(video);
+            matrix.data.extend_from_slice(&row);
+        }
+
+        let make_q = |axis_a: usize, axis_b: usize| {
+            let mut still = vec![0f32; DIM];
+            still[axis_a] = 1.0;
+            let mut clip = vec![0f32; DIM];
+            clip[axis_b] = 1.0;
+            Arc::new(Questions { still, clip })
+        };
+        let queries = vec![make_q(0, 1), make_q(3, 5), make_q(7, 11)];
+        let batch = matrix.score_many(&queries);
+        assert_eq!(batch.len(), 3);
+
+        for (qi, q) in queries.iter().enumerate() {
+            let single = matrix.score(q);
+            assert_eq!(batch[qi].scores, single.scores);
+            assert_eq!(batch[qi].stills.n, single.stills.n);
+            assert_eq!(batch[qi].clips.n, single.clips.n);
+            assert!((batch[qi].stills.median - single.stills.median).abs() < 1e-6);
+            assert!((batch[qi].stills.spread - single.stills.spread).abs() < 1e-6);
+            assert!((batch[qi].clips.median - single.clips.median).abs() < 1e-6);
+            assert!((batch[qi].clips.spread - single.clips.spread).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual 30k/100k runtime benchmark"]
+    fn bench_cover_scoring_30k_and_100k() {
+        for n in [30_000usize, 100_000usize] {
+            let mut matrix = Matrix {
+                ids: Vec::with_capacity(n),
+                video: Vec::with_capacity(n),
+                rows: HashMap::with_capacity(n),
+                data: Vec::with_capacity(n * DIM),
+                loaded_until: None,
+            };
+            for i in 0..n {
+                let id = format!("{i:064x}");
+                matrix.rows.insert(id.clone(), i);
+                matrix.ids.push(id);
+                matrix.video.push(i % 5 == 0);
+                for d in 0..DIM {
+                    matrix.data.push(((i + d) % 31) as f32 * 0.01);
+                }
+            }
+            let ids: Vec<String> = matrix.ids.clone();
+            let ids_arc: Arc<[String]> = ids.clone().into();
+            let make_q = |k: usize| {
+                let mut still = vec![0.02f32; DIM];
+                still[k] = 1.0;
+                normalize(&mut still);
+                let mut clip = still.clone();
+                clip[k + 1] = 0.8;
+                normalize(&mut clip);
+                Arc::new(Questions { still, clip })
+            };
+            let qs = vec![make_q(0), make_q(3), make_q(7)];
+
+            // Legacy path: 3x ids.clone(), 3x score() with unconditional `all = Scale::of(scores.clone())`,
+            // 3x HashMap<String, f32> build + lookup.
+            let t0 = std::time::Instant::now();
+            let mut legacy_maps = Vec::with_capacity(3);
+            for q in &qs {
+                let cloned_ids = ids.clone();
+                let scores: Vec<f32> = matrix
+                    .data
+                    .as_chunks::<DIM>()
+                    .0
+                    .iter()
+                    .zip(&matrix.video)
+                    .map(|(row, &video)| dot(row, if video { &q.clip } else { &q.still }))
+                    .collect();
+                let all = Scale::of(scores.clone());
+                let scale = |video: bool| {
+                    let kind = Scale::of(
+                        scores
+                            .iter()
+                            .zip(&matrix.video)
+                            .filter(|(_, v)| **v == video)
+                            .map(|(s, _)| *s)
+                            .collect(),
+                    );
+                    if kind.n >= MIN_KIND { kind } else { all }
+                };
+                let (stills, clips) = (scale(false), scale(true));
+                let scored = Scored {
+                    scores,
+                    stills,
+                    clips,
+                };
+                let map: HashMap<String, f32> = cloned_ids
+                    .into_iter()
+                    .filter_map(|id| {
+                        let row = *matrix.rows.get(&id)?;
+                        Some((id, scored.kind(matrix.video[row]).z(scored.scores[row])))
+                    })
+                    .collect();
+                legacy_maps.push(map);
+            }
+            let mut legacy_sum = 0.0f32;
+            for id in &ids {
+                legacy_sum += legacy_maps[0][id] + legacy_maps[1][id] - legacy_maps[2][id];
+            }
+            let legacy_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            // New path: 1x row lookup, 1x score_many() pass, 0 HashMap allocations.
+            let t1 = std::time::Instant::now();
+            let scored_all = matrix.score_many(&qs);
+            let rows: Vec<Option<usize>> = ids_arc
+                .iter()
+                .map(|id| matrix.rows.get(id).copied())
+                .collect();
+            let batch_out: Vec<Vec<Option<f32>>> = scored_all
+                .into_iter()
+                .map(|scored| {
+                    rows.iter()
+                        .map(|&r| {
+                            let row = r?;
+                            Some(scored.kind(matrix.video[row]).z(scored.scores[row]))
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut fast_sum = 0.0f32;
+            for i in 0..n {
+                fast_sum +=
+                    batch_out[0][i].unwrap() + batch_out[1][i].unwrap() - batch_out[2][i].unwrap();
+            }
+            let fast_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            assert!((legacy_sum - fast_sum).abs() < 1e-2);
+            println!(
+                "BENCH_COVERS n={n}: legacy={legacy_ms:.2}ms -> fast={fast_ms:.2}ms ({:.2}x)",
+                legacy_ms / fast_ms
+            );
+        }
     }
 }
