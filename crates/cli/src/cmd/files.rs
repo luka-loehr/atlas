@@ -12,6 +12,7 @@ use atlas_common::s3::presign_url;
 use atlas_common::validate::{is_valid_bucket_name, normalize_object_key, uri_encode};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use serde_json::Value;
 
 use crate::client::{AtlasClient, DEFAULT_MULTIPART_THRESHOLD_MB, hash_file_sha256};
@@ -97,6 +98,9 @@ enum FilesCmd {
         /// Print planned operations without transferring or deleting anything
         #[arg(long = "dry-run")]
         dry_run: bool,
+        /// Concurrent file checks and transfers (1..=32)
+        #[arg(short = 'j', long, default_value_t = 8)]
+        jobs: usize,
     },
     /// Remove an object or prefix (-r)
     Rm {
@@ -253,7 +257,8 @@ async fn exec(cmd: FilesCmd) -> Result<()> {
             dst,
             delete,
             dry_run,
-        } => cmd_sync(&client, &src, &dst, delete, dry_run).await,
+            jobs,
+        } => cmd_sync(&client, &src, &dst, delete, dry_run, jobs).await,
         FilesCmd::Rm { target, recursive } => cmd_rm(&client, &target, recursive).await,
         FilesCmd::Stat { target, json } => cmd_stat(&client, &target, json).await,
         FilesCmd::Search {
@@ -600,10 +605,12 @@ async fn cmd_sync(
     dst: &str,
     delete: bool,
     dry_run: bool,
+    jobs: usize,
 ) -> Result<()> {
     let src_remote = is_remote_arg(src);
     let dst_remote = is_remote_arg(dst);
     let threshold = DEFAULT_MULTIPART_THRESHOLD_MB * 1024 * 1024;
+    let concurrency = jobs.clamp(1, 32);
 
     match (src_remote, dst_remote) {
         // Local directory -> Remote bucket/prefix
@@ -630,53 +637,68 @@ async fn cmd_sync(
             }
 
             let local_files = collect_local_files(local_root)?;
-            let mut seen_rel = std::collections::HashSet::new();
-            let mut uploaded = 0usize;
-            let mut skipped = 0usize;
-
-            for (rel, full_path) in local_files {
+            let mut seen_rel = std::collections::HashSet::with_capacity(local_files.len());
+            for (rel, _) in &local_files {
                 seen_rel.insert(rel.clone());
-                let (local_sha, local_size) = hash_file_sha256(&full_path).await?;
-                let needs_upload = match remote_by_rel.get(&rel) {
-                    Some(obj) => {
-                        obj.size as u64 != local_size
-                            || (!obj.sha256.is_empty()
-                                && !obj.sha256.eq_ignore_ascii_case(&local_sha))
-                    }
-                    None => true,
-                };
-                if !needs_upload {
-                    skipped += 1;
-                    continue;
-                }
-                let dst_key = join_remote_prefix(&remote.key, &rel);
-                if dry_run {
-                    println!(
-                        "[dry-run] upload {} -> s3://{}/{}",
-                        full_path.display(),
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&dst_key)
-                    );
-                } else {
-                    client
-                        .put_file(
-                            &remote.bucket,
-                            &dst_key,
-                            &full_path,
-                            None,
-                            &BTreeMap::new(),
-                            threshold,
-                        )
-                        .await?;
-                    println!(
-                        "{GREEN}upload{RESET} {} -> s3://{}/{}",
-                        full_path.display(),
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&dst_key)
-                    );
-                }
-                uploaded += 1;
             }
+
+            let remote_ref = &remote;
+            let remote_by_rel_ref = &remote_by_rel;
+            let empty_meta = BTreeMap::new();
+            let empty_meta_ref = &empty_meta;
+
+            let outcomes: Vec<bool> = stream::iter(local_files)
+                .map(|(rel, full_path)| async move {
+                    let local_size = tokio::fs::metadata(&full_path)
+                        .await
+                        .with_context(|| format!("cannot stat {}", full_path.display()))?
+                        .len();
+                    let needs_upload = match remote_by_rel_ref.get(&rel) {
+                        None => true,
+                        Some(obj) if obj.size as u64 != local_size => true,
+                        Some(obj) if obj.sha256.is_empty() => false,
+                        Some(obj) => {
+                            let (local_sha, _) = hash_file_sha256(&full_path).await?;
+                            !obj.sha256.eq_ignore_ascii_case(&local_sha)
+                        }
+                    };
+                    if !needs_upload {
+                        return Ok::<bool, anyhow::Error>(false);
+                    }
+                    let dst_key = join_remote_prefix(&remote_ref.key, &rel);
+                    if dry_run {
+                        println!(
+                            "[dry-run] upload {} -> s3://{}/{}",
+                            full_path.display(),
+                            sanitize_for_tty(&remote_ref.bucket),
+                            sanitize_for_tty(&dst_key)
+                        );
+                    } else {
+                        client
+                            .put_file(
+                                &remote_ref.bucket,
+                                &dst_key,
+                                &full_path,
+                                None,
+                                empty_meta_ref,
+                                threshold,
+                            )
+                            .await?;
+                        println!(
+                            "{GREEN}upload{RESET} {} -> s3://{}/{}",
+                            full_path.display(),
+                            sanitize_for_tty(&remote_ref.bucket),
+                            sanitize_for_tty(&dst_key)
+                        );
+                    }
+                    Ok(true)
+                })
+                .buffer_unordered(concurrency)
+                .try_collect()
+                .await?;
+
+            let uploaded = outcomes.iter().filter(|&&changed| changed).count();
+            let skipped = outcomes.len() - uploaded;
 
             let mut deleted = 0usize;
             if delete {
@@ -719,9 +741,7 @@ async fn cmd_sync(
             let prefix = normalize_prefix_dir(&remote.key);
 
             let mut seen_rel = std::collections::HashSet::new();
-            let mut downloaded = 0usize;
-            let mut skipped = 0usize;
-
+            let mut tasks = Vec::with_capacity(remote_objs.len());
             for obj in remote_objs {
                 let rel = obj
                     .key
@@ -733,39 +753,55 @@ async fn cmd_sync(
                 }
                 seen_rel.insert(rel.clone());
                 let out_path = safe_join_local(local_root, &rel)?;
-
-                let needs_download = if out_path.is_file() {
-                    let (local_sha, local_size) = hash_file_sha256(&out_path).await?;
-                    obj.size as u64 != local_size
-                        || (!obj.sha256.is_empty() && !obj.sha256.eq_ignore_ascii_case(&local_sha))
-                } else {
-                    true
-                };
-
-                if !needs_download {
-                    skipped += 1;
-                    continue;
-                }
-                if dry_run {
-                    println!(
-                        "[dry-run] download s3://{}/{} -> {}",
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&obj.key),
-                        out_path.display()
-                    );
-                } else {
-                    client
-                        .get_object(&remote.bucket, &obj.key, &out_path, None)
-                        .await?;
-                    println!(
-                        "{GREEN}download{RESET} s3://{}/{} -> {}",
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&obj.key),
-                        out_path.display()
-                    );
-                }
-                downloaded += 1;
+                tasks.push((obj, out_path));
             }
+
+            let remote_ref = &remote;
+            let outcomes: Vec<bool> = stream::iter(tasks)
+                .map(|(obj, out_path)| async move {
+                    let needs_download = match tokio::fs::metadata(&out_path).await {
+                        Ok(meta) if meta.is_file() => {
+                            if obj.size as u64 != meta.len() {
+                                true
+                            } else if obj.sha256.is_empty() {
+                                false
+                            } else {
+                                let (local_sha, _) = hash_file_sha256(&out_path).await?;
+                                !obj.sha256.eq_ignore_ascii_case(&local_sha)
+                            }
+                        }
+                        _ => true,
+                    };
+
+                    if !needs_download {
+                        return Ok::<bool, anyhow::Error>(false);
+                    }
+                    if dry_run {
+                        println!(
+                            "[dry-run] download s3://{}/{} -> {}",
+                            sanitize_for_tty(&remote_ref.bucket),
+                            sanitize_for_tty(&obj.key),
+                            out_path.display()
+                        );
+                    } else {
+                        client
+                            .get_object(&remote_ref.bucket, &obj.key, &out_path, None)
+                            .await?;
+                        println!(
+                            "{GREEN}download{RESET} s3://{}/{} -> {}",
+                            sanitize_for_tty(&remote_ref.bucket),
+                            sanitize_for_tty(&obj.key),
+                            out_path.display()
+                        );
+                    }
+                    Ok(true)
+                })
+                .buffer_unordered(concurrency)
+                .try_collect()
+                .await?;
+
+            let downloaded = outcomes.iter().filter(|&&changed| changed).count();
+            let skipped = outcomes.len() - downloaded;
 
             let mut deleted = 0usize;
             if delete && local_root.is_dir() {
