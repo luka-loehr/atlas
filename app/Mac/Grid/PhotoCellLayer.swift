@@ -21,13 +21,11 @@ final class PhotoCellLayer: CALayer {
     private var favorite = false
 
     var selected = false { didSet { if selected != oldValue { update() } } }
-    /// Held down: darkened a little, so the press shows before it selects.
+    /// Held down: darkened slightly while the pointer is pressed.
     var pressed = false {
         didSet {
             guard pressed != oldValue else { return }
             guard pressed else { update(); return }
-            // the shade deepens over the hold, so the press shows where it
-            // is going: at 300 ms the photo is selected
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             dim.opacity = 0

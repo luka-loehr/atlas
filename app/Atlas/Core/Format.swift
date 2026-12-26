@@ -52,7 +52,7 @@ enum DayRange {
 
 extension Asset {
     /// What VoiceOver says for a grid cell: kind and date, e.g.
-    /// "Video, 3. Oktober 2026 um 18:04".
+    /// "Video, October 3, 2026 at 6:04 PM".
     var spokenDescription: String {
         let kind = isVideo ? "Video" : "Photo"
         guard let takenAt else { return kind }

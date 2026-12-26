@@ -149,10 +149,6 @@ pub fn fast_snippet(text: &str, term: &str) -> String {
     )
 }
 
-fn snippet(text: &str, term: &str) -> String {
-    fast_snippet(text, term)
-}
-
 /// Folders and files by name first, then files whose extracted text matches,
 /// each with the passage that matched.
 pub(super) async fn search(
@@ -198,7 +194,7 @@ pub(super) async fn search(
     let mut files: Vec<Value> = name_rows.iter().map(with_folder).collect();
     for r in &text_rows {
         let mut file = with_folder(r);
-        file["snippet"] = json!(snippet(r.get::<_, &str>(8), term));
+        file["snippet"] = json!(fast_snippet(r.get::<_, &str>(8), term));
         files.push(file);
     }
     let folders: Vec<Value> = folder_rows
@@ -219,9 +215,9 @@ mod tests {
             "x ".repeat(80),
             "y ".repeat(80)
         );
-        let s = snippet(&text, "rechnung");
+        let s = fast_snippet(&text, "rechnung");
         assert!(s.starts_with('…') && s.ends_with('…'));
         assert!(s.contains("Die Rechnung vom März"));
-        assert_eq!(snippet("short", "absent"), "");
+        assert_eq!(fast_snippet("short", "absent"), "");
     }
 }

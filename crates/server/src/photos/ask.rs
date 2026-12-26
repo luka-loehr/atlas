@@ -143,20 +143,8 @@ impl AskWhen {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum QuestionIntent {
-    Who,
-    Where,
-    When,
-    Count,
-    Spoken,
-    #[default]
-    General,
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedQuestion {
-    pub intent: QuestionIntent,
     pub people: Vec<(i64, String, String)>,
     pub places: Vec<(String, Vec<i64>)>,
     pub albums: Vec<(i64, String)>,
@@ -340,31 +328,6 @@ fn raw_words(text: &str) -> Vec<String> {
 
 fn folded_words(text: &str) -> Vec<String> {
     fold(text).split_whitespace().map(str::to_string).collect()
-}
-
-fn detect_intent(tokens: &[String]) -> QuestionIntent {
-    let has = |w: &str| tokens.iter().any(|t| t == w);
-    if has("say")
-        || has("said")
-        || has("talk")
-        || has("talked")
-        || has("mention")
-        || has("mentioned")
-        || has("sagte")
-        || has("gesagt")
-        || has("gesprochen")
-    {
-        return QuestionIntent::Spoken;
-    }
-    if (has("how") && has("many")) || (has("wie") && has("viele")) {
-        return QuestionIntent::Count;
-    }
-    match tokens.first().map(String::as_str) {
-        Some("who" | "wer") => QuestionIntent::Who,
-        Some("where" | "wo") => QuestionIntent::Where,
-        Some("when" | "wann") => QuestionIntent::When,
-        _ => QuestionIntent::General,
-    }
 }
 
 fn parse_date(tokens: &[String], today: NaiveDate) -> Option<(AskWhen, usize)> {
@@ -589,14 +552,11 @@ fn find_person_partial<'a>(
 }
 
 /// Parses a natural-language question into structured entities (people, places,
-/// albums, dates, media type), question intent, and residual free-text terms.
+/// albums, dates, media type) and residual free-text terms.
 pub(crate) fn parse_question(query: &str, lexicon: &Lexicon, today: NaiveDate) -> ParsedQuestion {
     let raw_tokens = raw_words(query);
     let tokens: Vec<String> = raw_tokens.iter().map(|t| fold(t)).collect();
-    let mut parsed = ParsedQuestion {
-        intent: detect_intent(&tokens),
-        ..Default::default()
-    };
+    let mut parsed = ParsedQuestion::default();
     let mut claimed = vec![false; tokens.len()];
 
     let person_names: Vec<(Vec<String>, usize)> = lexicon
@@ -2029,7 +1989,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_natural_language_questions_with_entities_and_intent() {
+    fn parse_natural_language_questions_with_entities() {
         let lex = sample_lexicon();
 
         let q1 = parse_question(
@@ -2037,7 +1997,6 @@ mod tests {
             &lex,
             today(),
         );
-        assert_eq!(q1.intent, QuestionIntent::When);
         let pids: Vec<i64> = q1.people.iter().map(|(id, _, _)| *id).collect();
         assert_eq!(pids, vec![2]);
         assert_eq!(q1.places, vec![("Spain".into(), vec![10, 11])]);
@@ -2056,19 +2015,16 @@ mod tests {
             &lex,
             today(),
         );
-        assert_eq!(q2.intent, QuestionIntent::Spoken);
         assert_eq!(q2.media_type.as_deref(), Some("video"));
         assert_eq!(q2.people[0].0, 1);
         assert_eq!(q2.text.as_deref(), Some("harbor tickets"));
 
         let q3 = parse_question("Wer war mit mir in Port Vela?", &lex, today());
-        assert_eq!(q3.intent, QuestionIntent::Who);
         assert_eq!(q3.people[0].0, 1);
         assert_eq!(q3.places, vec![("Port Vela".into(), vec![11])]);
         assert_eq!(q3.text, None);
 
         let q4 = parse_question("How many videos of Rex in Canyon Rafting?", &lex, today());
-        assert_eq!(q4.intent, QuestionIntent::Count);
         assert_eq!(q4.media_type.as_deref(), Some("video"));
         assert_eq!(q4.people[0].0, 4);
         assert_eq!(q4.albums, vec![(7, "Canyon Rafting".into())]);
@@ -2159,7 +2115,6 @@ mod tests {
     #[test]
     fn synthesize_answer_is_grounded_in_real_facts_and_timestamps() {
         let parsed = ParsedQuestion {
-            intent: QuestionIntent::General,
             people: vec![(1, "Alex Weber".into(), "person".into())],
             places: vec![("Spain".into(), vec![10, 11])],
             ..Default::default()

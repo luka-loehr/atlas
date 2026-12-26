@@ -1,5 +1,7 @@
 //! A video's detections, one per person and per animal.
 
+use atlas_core::vector::dot;
+
 use super::engines::Found;
 
 /// Two faces of one video this similar are the same person's track.
@@ -10,10 +12,6 @@ const SAME_ANIMAL_TRACK: f32 = 0.5;
 /// and sure.
 pub(super) fn worth(f: &Found) -> f32 {
     f.width_px * f.score
-}
-
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 /// A video's detections, one per person and per animal: the same face in

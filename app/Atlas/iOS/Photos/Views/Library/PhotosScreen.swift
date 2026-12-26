@@ -13,8 +13,8 @@ struct PhotosScreen: View {
     @State private var albumAdd: AlbumAdd?
     @State private var shareLink: ShareLinkItem?
 
-    /// Asset-Position oben im Bild (nil = ganz unten): benennt den Monat
-    /// unter dem Titel und setzt den Griff des Schnellscrollers.
+    /// Asset position at the top of the screen (nil = bottom): names the month
+    /// under the title and positions the scrubber handle.
     @State private var topPosition: Int?
     /// The photos on screen, first and last: the date range under the title.
     @State private var visible: (Int, Int)?
@@ -196,7 +196,7 @@ struct PhotosScreen: View {
         (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.safeAreaInsets.top ?? 62
     }
 
-    /// Die Tage auf dem Bildschirm, wie in Fotos: „26.–28. Sept. 2026“.
+    /// Date range currently on screen, e.g. "Sep 26-28, 2026".
     private var subtitle: String {
         guard let (lo, hi) = visible, hi < library.assets.count,
               let from = library.assets[lo].takenAt ?? library.assets[hi].takenAt,

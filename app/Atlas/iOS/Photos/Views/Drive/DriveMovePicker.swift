@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Ordner-Browser im Sheet: hineinnavigieren (System-Zurück), dann
-/// „Verschieben“. Der Server verhindert Zyklen (Ordner in sich selbst).
+/// Folder picker sheet for moving a file or folder. The server prevents cycles
+/// (moving a folder into itself).
 struct DriveMovePicker: View {
     let client: DriveClient
     let target: DriveMoveTarget
@@ -41,7 +41,7 @@ struct DriveMovePicker: View {
     }
 }
 
-/// Eine Ebene im Verschieben-Sheet.
+/// One folder level in the move sheet.
 private struct DriveMoveLevel: View {
     let client: DriveClient
     let target: DriveMoveTarget

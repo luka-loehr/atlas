@@ -36,7 +36,7 @@ enum OnboardingContent {
         StorySlide(
             id: 0,
             title: "Your home server, your library.",
-            detail: "Photos, videos, and files stored on your own machine — never a cloud."
+            detail: "Photos, videos, and files stored on your own machine, never a cloud."
         ),
         StorySlide(
             id: 1,
@@ -60,7 +60,7 @@ enum OnboardingContent {
         SetupStep(
             id: 1,
             title: "Set up your Linux server",
-            detail: "Paste the agent prompt into Claude Code, Codex, or Cursor — or follow the docs."
+            detail: "Paste the agent prompt into Claude Code, Codex, or Cursor, or follow the docs."
         ),
         SetupStep(
             id: 2,

@@ -330,9 +330,8 @@ struct DriveFolderScreen: View {
             uploadTotal = urls.count
             var failed = false
             for url in urls {
-                // Kopie in tmp, damit der Upload nach Ende des Security-Scope
-                // noch aus der Datei streamen kann; kopiert wird abseits des
-                // Main-Threads (ein Video sind Gigabytes)
+                // Copy to tmp so upload can keep streaming after the security-scoped
+                // access ends; copy off the main thread because videos can be gigabytes.
                 let tmp = FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
                 do {

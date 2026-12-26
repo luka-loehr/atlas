@@ -175,11 +175,6 @@ struct MacPhotoBrowser: View {
                              selection: $selection, startAtEnd: true, reveal: reveal,
                              onOpen: { open($0) },
                              menu: { contextMenu($0) },
-                             onTopIndex: { i in
-                                 guard source == .library else { return }
-                                 let label = library.month(at: i)?.label
-                                 if label != viewport.topMonth { viewport.topMonth = label }
-                             },
                              onVisible: { lo, hi in
                                  guard source == .library else { return }
                                  let days = Self.days(library.assets, lo, hi)
@@ -379,7 +374,6 @@ struct MacPhotoBrowser: View {
             return asset.takenAt?.formatted(date: .omitted, time: .shortened) ?? ""
         }
         if !selection.isEmpty { return "\(selection.count.formatted()) of \(countText) Selected" }
-        if source == .library, let month = viewport.topMonth { return month }
         if isTrash, !assets.isEmpty { return "\(countText) · Deleted permanently after 30 days" }
         return shown.isEmpty ? "" : countText
     }
@@ -592,7 +586,6 @@ struct MacPhotoBrowser: View {
     private func add(_ ids: [String], to album: Album) {
         run {
             try await client.addToAlbum(album.id, ids)
-            Haptics.success()
             NotificationCenter.default.post(name: .atlasAlbumsChanged, object: nil)
         }
     }
@@ -655,7 +648,6 @@ struct MacPhotoBrowser: View {
 /// What the grid shows while it scrolls.
 @MainActor @Observable
 final class GridViewport {
-    var topMonth: String?
     var days: String?
 }
 

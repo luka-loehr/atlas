@@ -315,8 +315,7 @@ struct InfoSheet: View {
         .contentShape(.capsule)
     }
 
-    // MARK: - "Als Titelbild festlegen" — one row per person on the photo;
-    // sets persons.cover_face_id to THIS photo's face crop.
+    // MARK: - Key photo (one row per person on the photo; sets persons.cover_face_id)
 
     @ViewBuilder
     private var coverSection: some View {

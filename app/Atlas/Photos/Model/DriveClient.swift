@@ -1,6 +1,6 @@
 import Foundation
 
-// Payloads from the drive endpoints ("Dateien") of the Atlas server.
+// Payloads from the drive endpoints ("Files") of the Atlas server.
 
 struct DriveCrumb: Codable, Sendable, Identifiable, Hashable {
     let id: Int

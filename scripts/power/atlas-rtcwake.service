@@ -1,5 +1,5 @@
 [Unit]
-Description=Arm the RTC wake alarm for the next daily power-on (10:00)
+Description=Arm the RTC wake alarm for the next daily power-on (06:30 Mon-Fri, 08:00 Sat-Sun)
 # Default dependencies deliberately left on: they supply the
 # Conflicts=shutdown.target that actually queues the ExecStop job.
 

@@ -162,7 +162,17 @@ impl Embedder {
             "llama.cpp server not found at {} (see docs/SETUP.md)",
             self.program.display()
         );
+        struct LoadingGuard<'a>(&'a AtomicU8, bool);
+        impl Drop for LoadingGuard<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    self.0.store(IDLE, Ordering::Relaxed);
+                }
+            }
+        }
+
         self.state.store(LOADING, Ordering::Relaxed);
+        let mut loading_guard = LoadingGuard(&self.state, false);
         let started = Instant::now();
         let mut child = Command::new(&self.program)
             .args(&self.args)
@@ -177,7 +187,6 @@ impl Embedder {
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {
             if let Some(status) = child.try_wait()? {
-                self.state.store(IDLE, Ordering::Relaxed);
                 bail!(
                     "llama.cpp server exited while loading ({status}); is {} there (`{} --list-devices`) and not out of memory?",
                     self.device,
@@ -194,7 +203,6 @@ impl Embedder {
                 break;
             }
             if Instant::now() > deadline {
-                self.state.store(IDLE, Ordering::Relaxed);
                 bail!("llama.cpp server did not become ready within 3 minutes");
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -211,6 +219,7 @@ impl Embedder {
             .unwrap_or("<__media__>")
             .to_string();
         self.state.store(LOADED, Ordering::Relaxed);
+        loading_guard.1 = true;
         tracing::info!("embedding model loaded in {:.1?}", started.elapsed());
         Ok(Running {
             child,

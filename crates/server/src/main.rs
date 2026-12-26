@@ -79,8 +79,7 @@ async fn main() -> Result<()> {
         }
         Command::Backfill { what } => {
             atlas_core::db::migrate(&pool).await?;
-            let cfg = Config::from_env(false)?;
-            jobs::backfill::run(&cfg, &pool, what).await
+            jobs::backfill::run(&pool, what).await
         }
         Command::Serve => serve(pool).await,
     }

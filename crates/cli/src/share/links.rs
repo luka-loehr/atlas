@@ -1,7 +1,7 @@
 //! `atlas share status | ls | rm`: through the server's API, on the server.
 
 use super::setup::health;
-use super::{ENV_FILE, fail};
+use super::{ENV_FILE, fail, server_env};
 use crate::ssh::{ensure_up, shq, ssh_capture};
 use crate::{DIM, GREEN, RED, RESET};
 
@@ -19,20 +19,13 @@ pub(super) fn api(method: &str, path: &str, format: &str) -> String {
 
 pub(super) fn status() {
     ensure_up();
-    let url = ssh_capture(&format!("sudo sed -n 's/^ATLAS_SHARE_URL=//p' {ENV_FILE}"))
-        .trim()
-        .to_string();
-    if url.is_empty() {
+    let Some(url) = server_env("ATLAS_SHARE_URL") else {
         println!(
             "atlas-share is not set up. Run {GREEN}atlas share setup{RESET} in an atlas checkout."
         );
         return;
-    }
-    let token = ssh_capture(&format!(
-        "sudo sed -n 's/^ATLAS_SHARE_TOKEN=//p' {ENV_FILE}"
-    ))
-    .trim()
-    .to_string();
+    };
+    let token = server_env("ATLAS_SHARE_TOKEN").unwrap_or_default();
     let live = health(&url, &token);
     println!(
         "{}  {url}",

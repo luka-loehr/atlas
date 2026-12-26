@@ -42,7 +42,6 @@ struct SearchHome: View {
         var name: String
         var photos: Int
         var places: Int
-        var cover: String?
         /// The middle of its places, weighted by their photos.
         var center: CLLocationCoordinate2D?
         var id: String { code }
@@ -61,7 +60,7 @@ struct SearchHome: View {
         for p in places {
             guard let cc = p.country, cc.count == 2 else { continue }
             var c = out[cc] ?? Country(code: cc, name: Locale.current.localizedString(forRegionCode: cc) ?? cc,
-                                       photos: 0, places: 0, cover: p.cover)
+                                       photos: 0, places: 0)
             c.photos += p.photos
             c.places += 1
             out[cc] = c
@@ -79,7 +78,7 @@ struct SearchHome: View {
 
     private var countryCards: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header("Countries", nil)
+            header("Countries")
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 12) {
                     ForEach(countries) { c in
@@ -121,22 +120,18 @@ struct SearchHome: View {
 
     // MARK: Years
 
-    /// Each year with its photos, the newest first, and a photo from it.
-    private var years: [(year: Int, count: Int, cover: String?)] {
-        var out: [Int: (count: Int, cover: String?)] = [:]
+    /// Each year with its photos, the newest first.
+    private var years: [(year: Int, count: Int)] {
+        var out: [Int: Int] = [:]
         for m in library.months where m.key != Library.undatedID && m.count > 0 {
-            var y = out[m.year] ?? (0, nil)
-            y.count += m.count
-            // the year's newest month gives the cover (months run oldest first)
-            y.cover = library.assets[safe: m.first + m.count / 2]?.id ?? y.cover
-            out[m.year] = y
+            out[m.year, default: 0] += m.count
         }
-        return out.map { ($0.key, $0.value.count, $0.value.cover) }.sorted { $0.year > $1.year }
+        return out.map { ($0.key, $0.value) }.sorted { $0.year > $1.year }
     }
 
     private var yearCards: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header("Years", nil)
+            header("Years")
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 12) {
                     ForEach(years, id: \.year) { y in
@@ -170,13 +165,10 @@ struct SearchHome: View {
         }
     }
 
-    private func header(_ title: String, _ detail: String?) -> some View {
+    private func header(_ title: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title).font(.title3.bold())
             Spacer()
-            if let detail {
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-            }
         }
         .padding(.horizontal, 20)
     }

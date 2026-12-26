@@ -14,7 +14,7 @@ struct RootView: View {
     @State private var library = Library()
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab = "photos"
-    /// The tab the search button was pressed from: Dateien searches files,
+    /// The tab the search button was pressed from: Files searches files,
     /// every other tab searches photos.
     @State private var searchFrom = "photos"
     @State private var linkError: String?

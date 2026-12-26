@@ -210,8 +210,7 @@ fn decode(probs: &[f32], classes: usize, characters: &[String]) -> (String, f32)
     (text, if kept == 0 { 0.0 } else { sum / kept as f32 })
 }
 
-/// Whether a line says anything: at least two letters or digits, or one
-/// that is not a lone symbol.
+/// Whether a line says anything: at least two letters or digits.
 fn meaningful(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() >= 2
 }

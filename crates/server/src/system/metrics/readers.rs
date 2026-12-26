@@ -92,11 +92,15 @@ pub(super) fn net_bytes() -> (u64, u64) {
 pub(super) fn cpu_temp() -> Option<f32> {
     for entry in fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
         let dir = entry.path();
-        let name = read_trimmed(&dir.join("name").to_string_lossy())?;
+        let Some(name) = read_trimmed(&dir.join("name").to_string_lossy()) else {
+            continue;
+        };
         if matches!(name.as_str(), "coretemp" | "k10temp" | "zenpower") {
-            let millis: f32 = read_trimmed(&dir.join("temp1_input").to_string_lossy())?
-                .parse()
-                .ok()?;
+            let Some(millis) = read_trimmed(&dir.join("temp1_input").to_string_lossy())
+                .and_then(|s| s.parse::<f32>().ok())
+            else {
+                continue;
+            };
             return Some(millis / 1000.0);
         }
     }

@@ -1,8 +1,8 @@
 import SwiftUI
 
-// MARK: - Generic action toolbar (Dienstprogramme: Wiederherstellen/Löschen …)
+// MARK: - Generic action toolbar (utilities: restore/delete, etc.)
 
-/// Eine frei definierbare Auswahl-Aktion für `.selectionToolbar(_:actions:)`.
+/// A customizable selection action for `.selectionToolbar(_:actions:)`.
 struct SelectionAction: Identifiable {
     /// The title: stable across renders, so the buttons are not rebuilt.
     var id: String { title }
@@ -48,7 +48,7 @@ private struct GenericSelectionToolbar: View {
 }
 
 extension View {
-    /// Wie oben, aber mit frei definierten Aktionen (Restore/Delete je Sammlung).
+    /// Selection toolbar with custom actions (e.g. restore/delete per collection).
     func selectionToolbar(_ selection: Selection, actions: [SelectionAction]) -> some View {
         safeAreaInset(edge: .bottom) {
             if selection.active {

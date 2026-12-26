@@ -10,7 +10,7 @@ final class DriveTransfer {
     var preview: URL?
     var previewItems: [URL] = []
 
-    func quickLook(_ file: DriveFile, among files: [DriveFile], client: DriveClient) {
+    func quickLook(_ file: DriveFile, client: DriveClient) {
         run(file, client: client) { url in
             self.previewItems = [url]
             self.preview = url

@@ -182,25 +182,11 @@ async fn spawn_child() -> Result<ActiveChild> {
     drop(listener);
     drop(_cleanup);
 
-    let (read_half, mut write_half) = stream.into_split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
+    let (read_half, write_half) = stream.into_split();
+    let (tx, rx) = mpsc::unbounded_channel::<Request>();
     let pending: Pending = Arc::default();
 
-    tokio::spawn(async move {
-        while let Some(req) = rx.recv().await {
-            let Ok(mut line) = serde_json::to_string(&req) else {
-                break;
-            };
-            line.push('\n');
-            if write_half.write_all(line.as_bytes()).await.is_err() {
-                break;
-            }
-            if write_half.flush().await.is_err() {
-                break;
-            }
-        }
-        let _ = write_half.shutdown().await;
-    });
+    spawn_jsonl_writer(write_half, rx);
 
     let pending_reader = pending.clone();
     tokio::spawn(async move {
@@ -232,17 +218,13 @@ async fn spawn_child() -> Result<ActiveChild> {
     Ok(ActiveChild { child, tx, pending })
 }
 
-/// Entrypoint for `atlas-ml vision-worker <socket-path>`.
-pub async fn serve(worker: Arc<Worker>, socket: &Path) -> Result<()> {
-    let stream = UnixStream::connect(socket)
-        .await
-        .with_context(|| format!("cannot connect to {}", socket.display()))?;
-    let (read_half, mut write_half) = stream.into_split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Response>();
-
-    let writer = tokio::spawn(async move {
-        while let Some(resp) = rx.recv().await {
-            let Ok(mut line) = serde_json::to_string(&resp) else {
+fn spawn_jsonl_writer<T: Serialize + Send + 'static>(
+    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    mut rx: mpsc::UnboundedReceiver<T>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let Ok(mut line) = serde_json::to_string(&msg) else {
                 break;
             };
             line.push('\n');
@@ -254,7 +236,18 @@ pub async fn serve(worker: Arc<Worker>, socket: &Path) -> Result<()> {
             }
         }
         let _ = write_half.shutdown().await;
-    });
+    })
+}
+
+/// Entrypoint for `atlas-ml vision-worker <socket-path>`.
+pub async fn serve(worker: Arc<Worker>, socket: &Path) -> Result<()> {
+    let stream = UnixStream::connect(socket)
+        .await
+        .with_context(|| format!("cannot connect to {}", socket.display()))?;
+    let (read_half, write_half) = stream.into_split();
+    let (tx, rx) = mpsc::unbounded_channel::<Response>();
+
+    let writer = spawn_jsonl_writer(write_half, rx);
 
     let engines: super::Shared = Arc::default();
     let slots = Arc::new(Semaphore::new(worker.cfg.vision_jobs));

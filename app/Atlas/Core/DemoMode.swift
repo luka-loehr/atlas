@@ -149,7 +149,6 @@ final class DemoStore: @unchecked Sendable {
     private var sharesList: [Share] = []
     private var nextAlbumID = 100
     private var nextFolderID = 500
-    private var nextFileID = 900
 
     let s3Buckets: [DemoS3Bucket] = [
         DemoS3Bucket(
@@ -200,7 +199,6 @@ final class DemoStore: @unchecked Sendable {
             sharesList = Self.makeShares()
             nextAlbumID = 100
             nextFolderID = 500
-            nextFileID = 900
         }
     }
 
@@ -208,10 +206,6 @@ final class DemoStore: @unchecked Sendable {
 
     func photo(id: String) -> DemoPhoto? {
         lock.withLock { photos.first { $0.id == id } }
-    }
-
-    func activePhotos() -> [DemoPhoto] {
-        lock.withLock { photos.filter { !$0.archived && !$0.trashed && !$0.locked } }
     }
 
     func timelineIndex() -> [PhotoClient.TimelineBucket] {
@@ -610,7 +604,7 @@ final class DemoStore: @unchecked Sendable {
                     } else if let text = p.ocrText, !text.isEmpty {
                         captionSnippets[p.id] = text.replacingOccurrences(of: "\n", with: " ")
                     } else {
-                        captionSnippets[p.id] = "\(p.title) — \(p.placeName)"
+                        captionSnippets[p.id] = "\(p.title) · \(p.placeName)"
                     }
                 }
             }

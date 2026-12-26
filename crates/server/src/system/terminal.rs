@@ -9,14 +9,13 @@
 use std::io::{Read, Write};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde::Deserialize;
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 
-use crate::{ApiError, ApiResult, iam};
+use crate::{ApiError, ApiResult};
 
 const MAX_PTY_SESSIONS: usize = 4;
 static PTY_SLOTS: Semaphore = Semaphore::const_new(MAX_PTY_SESSIONS);
@@ -24,13 +23,13 @@ static PTY_SLOTS: Semaphore = Semaphore::const_new(MAX_PTY_SESSIONS);
 const SCRUBBED_ENV_VARS: &[&str] = &[
     "ATLAS_TOKEN",
     "ATLAS_SHARE_TOKEN",
+    "ATLAS_BOTS_PUSH_SECRET",
     "POSTGRES_PASSWORD",
     "ATLAS_DATABASE_URL",
     "DATABASE_URL",
 ];
 
-pub async fn terminal(headers: HeaderMap, ws: WebSocketUpgrade) -> ApiResult<Response> {
-    iam::verify_ws_origin(&headers)?;
+pub async fn terminal(ws: WebSocketUpgrade) -> ApiResult<Response> {
     let permit = PTY_SLOTS.try_acquire().map_err(|_| ApiError::RateLimited {
         retry_after: 5,
         limit: MAX_PTY_SESSIONS as u32,

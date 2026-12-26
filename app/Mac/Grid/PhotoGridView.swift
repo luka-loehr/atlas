@@ -280,7 +280,6 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
         if top != lastTop || bottom != lastBottom {
             lastTop = top
             lastBottom = bottom
-            host?.onTopIndex(top)
             host?.onVisible(top, bottom)
         }
     }

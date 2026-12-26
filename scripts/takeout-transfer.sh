@@ -12,14 +12,13 @@
 # Emits one line per meaningful event (Monitor turns each into a notification).
 set -u
 DL="$HOME/Downloads"
-# ATLAS_SSH_HOST: SSH-Ziel (Host-Alias aus ~/.ssh/config); im Heimnetz besser
-# ein direkter LAN-Alias (Gigabit) statt Tailscale-Relay.
+# ATLAS_SSH_HOST: SSH target (host alias from ~/.ssh/config); on a LAN a direct
+# Gigabit alias is much faster than a Tailscale relay.
 HOST="${ATLAS_SSH_HOST:-atlas}"
-# REMOTE_DIR: Zielverzeichnis auf dem Server (relativ zum Remote-$HOME).
+# REMOTE_DIR: target directory on the server (relative to remote $HOME).
 REMOTE_DIR="${REMOTE_DIR:-takeout/photos}"
-# TAKEOUT_GLOB: nur Teile, die darauf passen, werden angefasst — z.B. auf den
-# Zeitstempel EINES Exports einschraenken ("takeout-20260101T000000Z-*.zip"),
-# damit andere Takeout-Downloads lokal bleiben.
+# TAKEOUT_GLOB: only matching archives are transferred, e.g. restrict to one
+# export timestamp ("takeout-20260101T000000Z-*.zip") to leave others local.
 PHOTOS_GLOB="${TAKEOUT_GLOB:-takeout-*.zip}"
 
 canonical() {            # "takeout-…-1-004 (1).zip" -> "takeout-…-1-004.zip"
@@ -52,7 +51,7 @@ while true; do
     rsize=$(remote_size "$name")
     if [ -n "$rsize" ] && [ "$rsize" = "$s1" ]; then
       rm -f "$zip"
-      echo "DUPLICATE-SKIP $name ($((s1/1024/1024/1024))G) — bereits auf atlas, lokale Kopie gelöscht"
+      echo "DUPLICATE-SKIP $name ($((s1/1024/1024/1024))G) - already on atlas, deleted local copy"
       continue
     fi
 
@@ -61,12 +60,12 @@ while true; do
       rsize=$(remote_size "$name")
       if [ "$rsize" = "$s1" ]; then
         rm -f "$zip"
-        echo "TRANSFERRED $name → atlas (verifiziert, Mac-Kopie gelöscht)"
+        echo "TRANSFERRED $name -> atlas (verified, deleted local copy)"
       else
-        echo "TRANSFER-VERIFY-FAIL $name — atlas=$rsize lokal=$s1, behalte lokale Kopie"
+        echo "TRANSFER-VERIFY-FAIL $name - atlas=$rsize local=$s1, keeping local copy"
       fi
     else
-      echo "RSYNC-FEHLER $name (exit $?) — retry beim nächsten Durchlauf"
+      echo "RSYNC-ERROR $name (exit $?) - will retry on next pass"
     fi
   done
   shopt -u nullglob

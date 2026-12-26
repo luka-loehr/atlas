@@ -1,9 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Schnellscroller am rechten Rand: Griff ziehen, Monat und Jahre erscheinen,
-/// beim Loslassen steht das Raster dort. Alle Werte kommen vorberechnet aus
-/// `Library.months`, im Drag-Pfad wird nur binär gesucht.
+/// Right-edge quick scrubber: dragging shows the month and year and jumps the
+/// grid on release. Uses precomputed `Library.months` with binary search.
 struct TimeScrubber: View {
     let months: [Library.Month]
     let total: Int

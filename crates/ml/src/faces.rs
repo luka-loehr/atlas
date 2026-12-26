@@ -276,6 +276,9 @@ fn align(image: &RgbImage, landmarks: &[[f32; 2]; 5]) -> Vec<u8> {
     let b_ = -nb;
     debug_assert!((b - b_).abs() < 1e-4);
     let det = a * a + b * b;
+    if det < 1e-12 {
+        return vec![0u8; FACE_SIZE * FACE_SIZE * 3];
+    }
     let (w, h) = (image.width() as i32, image.height() as i32);
     let raw = image.as_raw();
     let sample = |x: i32, y: i32, channel: usize| -> f32 {

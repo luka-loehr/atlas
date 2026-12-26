@@ -96,7 +96,7 @@ struct TerminalBridge: PlatformViewRepresentable {
                     let stillActive: Bool = self.state.withLock { !$0.closed && $0.socket === socket }
                     guard stillActive else { return }
                     DispatchQueue.main.async {
-                        self.terminal?.feed(text: "\r\n\u{1b}[31m" + "— Disconnected —" + "\u{1b}[0m\r\n")
+                        self.terminal?.feed(text: "\r\n\u{1b}[31m" + "[Disconnected]" + "\u{1b}[0m\r\n")
                     }
                 }
             }

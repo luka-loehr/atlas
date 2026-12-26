@@ -123,6 +123,16 @@ async fn exec(cmd: PhotosCmd) -> Result<()> {
             out_path,
             thumb,
         } => {
+            if out_path.is_none()
+                && (asset_id.is_empty()
+                    || asset_id == "."
+                    || asset_id == ".."
+                    || asset_id.contains('/')
+                    || asset_id.contains('\\')
+                    || asset_id.contains(".."))
+            {
+                bail!("invalid asset_id for default output filename (pass -o/--out explicitly)");
+            }
             let encoded_id = uri_encode(&asset_id, true);
             let (endpoint, default_name) = match thumb {
                 None => (

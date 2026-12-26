@@ -38,9 +38,7 @@ pub mod vectors;
 pub use ml::Ml;
 use vectors::{DIM, Questions};
 
-pub(crate) async fn invalidate_lexicon() {
-    lexicon::invalidate().await;
-}
+pub(crate) use lexicon::invalidate as invalidate_lexicon;
 
 /// Results are shown in time, not by score, so what is shown must all be
 /// good: a hit is kept when it reaches this share of the best hit's z (of its

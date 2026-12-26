@@ -12,14 +12,10 @@ use tokio::process::Command;
 
 use crate::{ApiError, ApiResult, AppState};
 
-/// Run a command and return its stdout; empty on any failure. Nothing here
-/// may hang a request, so every call is bounded.
+const CMD_TIMEOUT: Duration = Duration::from_secs(8);
+
 async fn output(program: &str, args: &[&str]) -> String {
-    let run = Command::new(program).args(args).kill_on_drop(true).output();
-    match tokio::time::timeout(Duration::from_secs(8), run).await {
-        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => String::new(),
-    }
+    super::output(program, args, CMD_TIMEOUT).await
 }
 
 // ---------------------------------------------------------------- services ---

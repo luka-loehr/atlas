@@ -5,7 +5,7 @@ use std::process::{Command, exit};
 use super::open::resolve_url;
 use crate::build::take_branch;
 use crate::project::{load_config, slug_of};
-use crate::ssh::ssh_capture;
+use crate::ssh::{shq, ssh_capture};
 use crate::{GREEN, RED, RESET};
 
 pub(crate) fn health(argv: &[String]) {
@@ -18,7 +18,8 @@ pub(crate) fn health(argv: &[String]) {
     if local {
         let target = format!("http://127.0.0.1:{}{path}", cfg.port);
         let code = ssh_capture(&format!(
-            "curl -sS -o /dev/null -m 5 -w '%{{http_code}}' {target} 2>/dev/null"
+            "curl -sS -o /dev/null -m 5 -w '%{{http_code}}' {} 2>/dev/null",
+            shq(&target)
         ));
         report_health(code.trim(), &target);
     } else {

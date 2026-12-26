@@ -5,7 +5,8 @@ use std::io::{BufRead, IsTerminal, Write};
 use super::cloudflare::{Cf, curl_with_token};
 use super::links::api;
 use super::setup::{SUBDOMAIN, prepare, wrangler};
-use super::{BUCKET, ENV_FILE, fail, server_env, ssh_ok_quiet, step};
+use super::{BUCKET, ENV_FILE, fail, server_env, step};
+use crate::ssh::ssh_ok;
 use crate::{DIM, GREEN, RED, RESET};
 
 /// Undoes setup: every link stops, the bucket is emptied and deleted, the
@@ -101,7 +102,7 @@ pub(super) fn destroy(args: &[String]) {
     let script = format!(
         "sudo sed -i '/^ATLAS_SHARE_URL=/d; /^ATLAS_SHARE_TOKEN=/d' {ENV_FILE} && sudo systemctl restart atlas-server"
     );
-    if !ssh_ok_quiet(&script) {
+    if !ssh_ok(&script) {
         fail(&format!("could not update {ENV_FILE} on the server"));
     }
     println!(
