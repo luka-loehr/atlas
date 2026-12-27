@@ -2,6 +2,19 @@
 
 All notable changes to Atlas are documented in this file.
 
+## [0.9.0] - 2026-12-27
+
+### Added
+- [GPU render queue](scripts/render/README.md) with a Tailscale-only Rust API and `atlas render`. The queue persists submissions, rotates between owners and admits work according to GPU memory, host memory, temperature and storage. It can stop a running Atlas ML service for a batch and restart it once idle.
+- Offline workers for Blender Cycles OptiX, EEVEE, FFmpeg, Remotion, hardware-accelerated Chromium, Python, Node.js, shell and native code. Blender supports persistent parallel workers, concurrent encoding and checked PNG checkpoints. Clients can fetch partial results, verify SHA-256 digests and explicitly purge completed jobs.
+- [Smartphone Automation API](scripts/phone/README.md) and `atlas phone` for named USB Android devices. Each device has an exclusive renewable lease, package allowlist and connection status. The API supports touch input, app control, screenshots, UI XML, screen recording and media transfer.
+- Separate credentials and source-IP checks for both optional services, scoped to job owners or assigned devices. Both installers use systemd.
+
+### Changed
+- Added JPEG XL preview decoding and upload recognition, plus asynchronous outbound connector webhooks.
+- Reduced redundant work in asset repair, text extraction, person cover selection and face grouping.
+- Fixed integer overflow in the demo renderer and restarted backup pagination on HTTP 409.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

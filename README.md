@@ -44,6 +44,9 @@ S3 Clients (awscli, rclone)    ──┘                   ├── Postgres 17
 
 ## Key Features
 
+- **[GPU render queue](scripts/render/README.md)** — submit a project with `atlas render`, monitor progress, resume compatible Blender frames and retrieve verified outputs. An optional Linux worker can pause Atlas ML while it uses the GPU.
+- **[Smartphone Automation API](scripts/phone/README.md)** — use `atlas phone` to lease a named USB Android device, control test apps, inspect UI, capture video and hand off media. The two optional APIs have separate Tailscale listeners, client credentials and installation steps.
+
 - **Photo library & instant timeline** — precomputed compressed timeline, on-device tile cache (zero blank frames at any scroll speed), albums, people, pets, places, favorites, archive, locked album, and trash.
 - **Search that understands natural language** — `"alex and sam at the beach"`, `"rex in spain"`, `"summer 2024 videos"`: combines structured filters (people, pets, places, dates, video) with 2048-d `wemm2b` visual embeddings, full-resolution OCR, video speech transcripts, VLM scene captions, and life-graph boosts.
 - **Full-resolution faces, pets & text** — every photo at full resolution and ~1 fps of every video; detects group faces, distinguishes individual dogs and cats, and indexes signs, screenshots, and documents.
@@ -58,7 +61,7 @@ S3 Clients (awscli, rclone)    ──┘                   ├── Postgres 17
 - **Personal Drive** — folders over content-addressed files (backed by the `files` bucket) with PDF/image previews, full-text search, and trash.
 - **Sleep-friendly share links** — share albums or photos with optional password protection and cover-preview toggle via your own Cloudflare Worker (`share/`), automatically expiring after 7 days with hard software-enforced R2/Worker spend caps.
 - **Standalone Rust CLI (`atlas`)** — works from any Linux or macOS machine without SSH (`atlas auth`, `atlas buckets`, `atlas files`, `atlas photos`, `atlas keys`, `atlas accounts`, `atlas openapi`), plus homelab ops (`atlas boot`, `atlas deploy`, `atlas build`, `atlas dev`).
-- **Tailnet-first security & continuous audits** — single port firewalled to loopback and Tailscale, Origin-checked WebSockets, scrubbed terminal PTYs, and a tracked [`security-reviews/`](security-reviews/INDEX.md) register verified in CI.
+- **Tailnet-first security & continuous audits** — photo API firewalled to loopback and Tailscale, Origin-checked WebSockets, scrubbed terminal PTYs, and a tracked [`security-reviews/`](security-reviews/INDEX.md) register verified in CI.
 
 ---
 
