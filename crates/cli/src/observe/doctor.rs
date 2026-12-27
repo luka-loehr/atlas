@@ -14,6 +14,15 @@ enum St {
     Fail,
 }
 
+// Only public dev servers require a configured Cloudflare tunnel and Caddy.
+fn public_dev_status(available: bool, configured: bool) -> St {
+    match (available, configured) {
+        (true, _) => St::Pass,
+        (false, true) => St::Fail,
+        (false, false) => St::Warn,
+    }
+}
+
 /// Runs all remote host preflight checks in a single SSH round trip instead of
 /// 11+ sequential SSH subprocesses.
 fn run_single_shot_remote_probe(domain: Option<&str>) -> Option<HashMap<String, String>> {
@@ -158,7 +167,7 @@ pub(crate) fn doctor() {
 
     let tun = flag("tunnel");
     add(
-        if tun { St::Pass } else { St::Fail },
+        public_dev_status(tun, domain.is_some()),
         "cloudflared tunnel",
         if tun {
             "active".into()
@@ -169,7 +178,7 @@ pub(crate) fn doctor() {
 
     let caddy = flag("caddy");
     add(
-        if caddy { St::Pass } else { St::Fail },
+        public_dev_status(caddy, domain.is_some()),
         "Caddy admin",
         if caddy {
             "reachable".into()
@@ -239,5 +248,18 @@ pub(crate) fn doctor() {
     }
     if fail > 0 {
         exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_proxy_checks_are_required_only_for_public_dev() {
+        assert!(public_dev_status(false, false) == St::Warn);
+        assert!(public_dev_status(false, true) == St::Fail);
+        assert!(public_dev_status(true, true) == St::Pass);
+        assert!(public_dev_status(true, false) == St::Pass);
     }
 }
