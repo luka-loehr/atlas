@@ -2,6 +2,15 @@
 
 All notable changes to Atlas are documented in this file.
 
+## Follow-up to 0.9.0 - 2026-12-27
+
+### Changed
+- `atlas files sync` checks sizes before hashing and transfers up to eight files concurrently by default. Choose a limit from 1 to 32 with `-j`. A failed transfer stops new work, lets active transfers finish their cleanup and skips deletion. Host status checks start fewer processes. [#87](https://github.com/luka-loehr/atlas/pull/87)
+- `atlas doctor` runs remote checks in a single SSH session and reports missing disk data. Public hosting checks are optional without `ATLAS_DEV_DOMAIN`. Set `ATLAS_TAILSCALE_PROXY` explicitly for a userspace Tailscale HTTP proxy. Other hosts retain the system proxy settings. [#85](https://github.com/luka-loehr/atlas/pull/85)
+- Photo covers refresh in the background after the first load. Atlas scores multiple prompts in one pass over the library. [#88](https://github.com/luka-loehr/atlas/pull/88)
+- Video poster and preview jobs bound FFmpeg and x265 thread counts to leave CPU time for other work. [#84](https://github.com/luka-loehr/atlas/pull/84)
+- Development and test builds retain workspace line numbers with less debug data. macOS CI skips unrelated changes, and the review validator reuses parsed records. [#82](https://github.com/luka-loehr/atlas/pull/82) [#83](https://github.com/luka-loehr/atlas/pull/83) [#86](https://github.com/luka-loehr/atlas/pull/86)
+
 ## [0.9.0] - 2026-12-27
 
 ### Added
