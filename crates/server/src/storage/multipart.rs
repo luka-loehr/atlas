@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::buckets::bucket_exists;
+use super::buckets::require_bucket;
 use super::objects::{
     OwnedChunkSigContext, commit_object_from_temp, extract_custom_metadata,
     resolve_chunk_sig_context, stream_body_to_temp,
@@ -64,10 +64,7 @@ pub async fn create_multipart(
     headers: &HeaderMap,
 ) -> ApiResult<MultipartUploadInfo> {
     let key = normalize_object_key(raw_key).ok_or(ApiError::BadRequest("invalid object key"))?;
-    principal.require_bucket(bucket, "write")?;
-    if bucket_exists(app, bucket).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
+    require_bucket(app, principal, bucket, "write").await?;
 
     let upload_id = generate_prefixed_id("mpu", 12)?;
     let meta = extract_custom_metadata(headers)?;

@@ -52,7 +52,7 @@ struct TestHarness {
     master_token: String,
     client: Client,
     temp_root: PathBuf,
-    _pool: Pool,
+    pool: Pool,
 }
 
 impl Drop for TestHarness {
@@ -181,7 +181,7 @@ async fn spawn_test_server() -> Option<TestHarness> {
         master_token,
         client: Client::new(),
         temp_root,
-        _pool: pool,
+        pool,
     })
 }
 
@@ -735,6 +735,8 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
     assert!(list_v2_xml.contains("<Prefix>forms/</Prefix>"));
     assert!(list_v2_xml.contains("<Key>copied-bundle.bin</Key>"));
 
+    check_bucket_pages(&h).await;
+
     // 5i. S3 Batch `POST /s3/projects?delete`
     let del_xml = r#"<Delete><Object><Key>copied-bundle.bin</Key></Object><Object><Key>forms/chunked-note.txt</Key></Object></Delete>"#;
     let del_resp = h
@@ -885,4 +887,133 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         .unwrap();
     assert_eq!(still_intact.status(), StatusCode::OK);
     assert_eq!(still_intact.bytes().await.unwrap().as_ref(), payload);
+}
+
+/// A single large directory must neither hide siblings nor repeat on the next page.
+async fn check_bucket_pages(h: &TestHarness) {
+    let c = h.pool.get().await.unwrap();
+    c.batch_execute(
+        "INSERT INTO objects (bucket, key, sha256, etag)
+         SELECT 'projects', 'pages/a/' || i, 'synthetic', 'test'
+           FROM generate_series(1, 10001) AS i;
+         INSERT INTO objects (bucket, key, sha256, etag) VALUES
+           ('projects','pages/b','synthetic','test'),
+           ('projects','pages/c/d','synthetic','test'),
+           ('projects','pages/e/f','synthetic','test'),
+           ('projects','pages/f','synthetic','test'),
+           ('projects','unicode/é→→1','synthetic','test'),
+           ('projects','unicode/é→→2','synthetic','test'),
+           ('projects','unicode/表','synthetic','test');",
+    )
+    .await
+    .unwrap();
+    let endpoint = format!("{}/v1/buckets/projects/objects", h.base_url);
+    let list = |cursor: &str| {
+        h.client
+            .get(&endpoint)
+            .query(&[
+                ("prefix", "pages/"),
+                ("delimiter", "/"),
+                ("limit", "2"),
+                ("cursor", cursor),
+            ])
+            .bearer_auth(&h.master_token)
+    };
+    let first: ListObjectsResponse = list("")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first.common_prefixes, ["pages/a/"]);
+    assert_eq!(first.objects[0].key, "pages/b");
+    assert!(first.is_truncated);
+    assert_eq!(first.next_cursor.as_deref(), Some("pages/b"));
+    let second: ListObjectsResponse = list(first.next_cursor.as_deref().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(second.objects.is_empty());
+    assert_eq!(second.common_prefixes, ["pages/c/", "pages/e/"]);
+    assert_eq!(second.next_cursor.as_deref(), Some("pages/e/"));
+    let last: ListObjectsResponse = list(second.next_cursor.as_deref().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(last.common_prefixes.is_empty());
+    assert_eq!(last.objects[0].key, "pages/f");
+    assert!(!last.is_truncated);
+    assert!(last.next_cursor.is_none());
+    let unicode: ListObjectsResponse = h
+        .client
+        .get(&endpoint)
+        .query(&[("prefix", "unicode/"), ("delimiter", "→→")])
+        .bearer_auth(&h.master_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unicode.common_prefixes, ["unicode/é→→"]);
+    assert_eq!(unicode.objects[0].key, "unicode/表");
+    let s3 = format!(
+        "{}/s3/projects?list-type=2&delimiter=/&prefix=pages/&max-keys=1",
+        h.base_url
+    );
+    for (suffix, marker) in [
+        ("", "pages/a/"),
+        ("&continuation-token=pages/a/", "pages/b"),
+        ("&start-after=pages/a/9", "pages/b"),
+    ] {
+        let xml = h
+            .client
+            .get(format!("{s3}{suffix}"))
+            .bearer_auth(&h.master_token)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            xml.contains(&format!(
+                "<NextContinuationToken>{marker}</NextContinuationToken>"
+            )),
+            "{xml}"
+        );
+    }
+    let xml = h
+        .client
+        .get(format!("{}/s3", h.base_url))
+        .bearer_auth(&h.master_token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(xml.contains("<Name>projects</Name><CreationDate>"));
+    for (bucket, status) in [
+        ("projects", StatusCode::OK),
+        ("missing", StatusCode::NOT_FOUND),
+    ] {
+        let res = h
+            .client
+            .head(format!("{}/s3/{bucket}", h.base_url))
+            .bearer_auth(&h.master_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status);
+    }
 }

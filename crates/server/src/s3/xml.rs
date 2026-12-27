@@ -1,7 +1,7 @@
 //! S3 XML serialization and parsing helpers (strict XML entity escaping,
 //! `DeleteObjects` and `CompleteMultipartUpload` XML parsing via `roxmltree`).
 
-use atlas_common::models::{BucketInfo, ListObjectsResponse, PutObjectResponse};
+use atlas_common::models::{ListObjectsResponse, PutObjectResponse};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -159,7 +159,7 @@ pub fn api_error_to_s3(
     }
 }
 
-pub fn render_list_buckets(buckets: &[BucketInfo], owner_id: &str) -> String {
+pub fn render_list_buckets(buckets: &[(String, DateTime<Utc>)], owner_id: &str) -> String {
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
          <ListAllMyBucketsResult xmlns=\"{S3_NS}\">\
@@ -168,11 +168,11 @@ pub fn render_list_buckets(buckets: &[BucketInfo], owner_id: &str) -> String {
         xml_escape(owner_id),
         xml_escape(owner_id),
     );
-    for b in buckets {
+    for (name, created_at) in buckets {
         xml.push_str(&format!(
             "<Bucket><Name>{}</Name><CreationDate>{}</CreationDate></Bucket>",
-            xml_escape(&b.name),
-            iso_millis(b.created_at),
+            xml_escape(name),
+            iso_millis(*created_at),
         ));
     }
     xml.push_str("</Buckets></ListAllMyBucketsResult>");

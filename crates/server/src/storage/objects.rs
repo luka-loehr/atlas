@@ -26,7 +26,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::bridge::{ingest_media_bucket_object, sync_files_object_to_drive};
-use super::buckets::{bucket_exists, enforce_quotas};
+use super::buckets::{enforce_quotas, require_bucket};
 use crate::drive::mime_for;
 use crate::iam::Principal;
 use crate::{ApiError, ApiResult, App, util};
@@ -517,9 +517,6 @@ pub async fn commit_object_from_temp(
 ) -> ApiResult<PutObjectResponse> {
     let key = normalize_object_key(raw_key).ok_or(ApiError::BadRequest("invalid object key"))?;
     principal.require_bucket(bucket, "write")?;
-    let Some(_kind) = bucket_exists(app, bucket).await? else {
-        return Err(ApiError::NotFound);
-    };
     enforce_quotas(app, principal, bucket, size).await?;
 
     let content_type = content_type_override
@@ -625,10 +622,7 @@ pub async fn put_object_streaming(
     body: Body,
 ) -> ApiResult<PutObjectResponse> {
     let key = normalize_object_key(raw_key).ok_or(ApiError::BadRequest("invalid object key"))?;
-    principal.require_bucket(bucket, "write")?;
-    if bucket_exists(app, bucket).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
+    require_bucket(app, principal, bucket, "write").await?;
 
     let meta = extract_custom_metadata(headers)?;
     let sig_ctx = resolve_chunk_sig_context(app, headers).await?;
@@ -848,6 +842,18 @@ pub struct ListParams {
     pub search_query: Option<String>,
 }
 
+/// UTF-8 byte order follows Unicode scalar order. Increment the last scalar
+/// with a successor, skipping the surrogate gap. None means unbounded.
+fn prefix_end(prefix: &str) -> Option<String> {
+    for (i, ch) in prefix.char_indices().rev() {
+        if ch != char::MAX {
+            let next = char::from_u32(ch as u32 + 1).unwrap_or('\u{e000}');
+            return Some(format!("{}{next}", &prefix[..i]));
+        }
+    }
+    None
+}
+
 /// Lists objects in `bucket` using S3 `ListObjectsV2` semantics (`prefix`, `delimiter`,
 /// `start_after`/cursor, `max_keys`) plus optional `q` full-text/key search.
 pub async fn list_objects(
@@ -856,10 +862,7 @@ pub async fn list_objects(
     bucket: &str,
     params: ListParams,
 ) -> ApiResult<ListObjectsResponse> {
-    principal.require_bucket(bucket, "read")?;
-    if bucket_exists(app, bucket).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
+    require_bucket(app, principal, bucket, "read").await?;
 
     let max_keys = params.max_keys.clamp(1, 1000);
     let prefix = params.prefix.trim_start_matches('/').to_string();
@@ -937,8 +940,8 @@ pub async fn list_objects(
                       WHERE o.bucket = $1
                         AND o.trashed_at IS NULL
                         AND o.key LIKE $2
-                        AND o.key > $3
-                      ORDER BY o.key ASC
+                        AND o.key ~>~ $3
+                      ORDER BY o.key USING ~<~
                       LIMIT $4"
                 ),
                 &[&bucket, &prefix_like, &after, &fetch],
@@ -961,59 +964,82 @@ pub async fn list_objects(
         });
     };
 
-    // Delimiter mode (typically `/`): fold keys under common prefixes up to `max_keys` combined entries.
+    // Page over visible entries. A query per directory costs a round trip
+    // and DISTINCT over all matching keys scans the entire bucket each page.
+    // Instead take at most max_keys + 1 seeks in objects_prefix_idx using
+    // text_pattern_ops byte order. A file advances by chr(1), the smallest
+    // scalar in Postgres text. A directory skips its entire range (a/ -> a0).
+    // For an all-U+10FFFF delimiter there is no suffix upper bound, so the
+    // starts_with filter skips that group in the index scan.
+    let delimiter_end = prefix_end(delim);
+    let common = after
+        .strip_prefix(&prefix)
+        .and_then(|tail| tail.find(delim))
+        .map(|i| &after[..prefix.len() + i + delim.len()]);
+    let initial = common.unwrap_or(&after);
+    let resume = if common.is_some() {
+        prefix_end(initial).unwrap_or_else(|| initial.to_owned())
+    } else {
+        format!("{initial}\u{1}")
+    };
     let rows = c
         .query(
             &format!(
-                "SELECT {OBJECT_COLS}
-                   FROM objects o
-                  WHERE o.bucket = $1
-                    AND o.trashed_at IS NULL
-                    AND o.key LIKE $2
-                    AND o.key > $3
-                  ORDER BY o.key ASC
-                  LIMIT 10000"
+                "WITH RECURSIVE page(entry, grouped, resume, depth) AS (
+                     SELECT $3::text, $8::boolean, $9::text, 0
+                     UNION ALL
+                     SELECT CASE WHEN cut = 0 THEN key
+                                 ELSE left(key, length($4) + cut + length($5) - 1) END,
+                            cut > 0,
+                            CASE WHEN cut = 0 THEN key || chr(1)
+                                 ELSE left(key, length($4) + cut - 1) || $7::text END,
+                            depth + 1
+                       FROM page p
+                       CROSS JOIN LATERAL (
+                           SELECT key, strpos(substr(key, length($4) + 1), $5) AS cut
+                             FROM objects
+                            WHERE bucket = $1 AND trashed_at IS NULL
+                              AND key LIKE $2 AND key ~>=~ p.resume
+                              AND (NOT p.grouped OR NOT starts_with(key, p.entry))
+                            ORDER BY key USING ~<~ LIMIT 1
+                       ) next_key
+                      WHERE p.depth < $6
+                 )
+                 SELECT {OBJECT_COLS}, p.entry, p.grouped
+                   FROM page p
+                   LEFT JOIN objects o ON NOT p.grouped AND o.bucket = $1
+                          AND o.key = p.entry AND o.trashed_at IS NULL
+                  WHERE p.depth > 0 ORDER BY p.depth"
             ),
-            &[&bucket, &prefix_like, &after],
+            &[
+                &bucket,
+                &prefix_like,
+                &initial,
+                &prefix,
+                &delim,
+                &((max_keys + 1) as i32),
+                &delimiter_end.as_deref().unwrap_or(delim),
+                &common.is_some(),
+                &resume,
+            ],
         )
         .await?;
-
-    let mut common_set = BTreeSet::new();
+    let mut common_prefixes = Vec::new();
     let mut objects = Vec::new();
-    let mut is_truncated = false;
-    let mut next_cursor = None;
-
-    for r in &rows {
-        let key: &str = r.get(1);
-        let rest = key.strip_prefix(&prefix).unwrap_or(key);
-        if let Some(idx) = rest.find(delim.as_str()) {
-            let cp = format!("{prefix}{}", &rest[..idx + delim.len()]);
-            if !common_set.contains(&cp) {
-                if common_set.len() + objects.len() >= max_keys {
-                    is_truncated = true;
-                    next_cursor = Some(cp);
-                    break;
-                }
-                common_set.insert(cp);
-            }
+    for row in rows.iter().take(max_keys) {
+        if row.get("grouped") {
+            common_prefixes.push(row.get("entry"));
         } else {
-            if common_set.len() + objects.len() >= max_keys {
-                is_truncated = true;
-                next_cursor = objects
-                    .last()
-                    .map(|o: &ObjectInfo| o.key.clone())
-                    .or_else(|| common_set.iter().next_back().cloned());
-                break;
-            }
-            objects.push(object_from_row(r));
+            objects.push(object_from_row(row));
         }
     }
-
+    let is_truncated = rows.len() > max_keys;
+    let next_cursor = is_truncated.then(|| rows[max_keys - 1].get("entry"));
     Ok(ListObjectsResponse {
         bucket: bucket.to_string(),
         prefix,
         delimiter: Some(delim.clone()),
-        common_prefixes: common_set.into_iter().collect(),
+        common_prefixes,
         objects,
         is_truncated,
         next_cursor,
@@ -1034,9 +1060,6 @@ pub async fn copy_object(
     let dst_key =
         normalize_object_key(raw_dst_key).ok_or(ApiError::BadRequest("invalid destination key"))?;
     principal.require_bucket(dst_bucket, "write")?;
-    if bucket_exists(app, dst_bucket).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
     enforce_quotas(app, principal, dst_bucket, src_info.size.max(0) as u64).await?;
 
     let src_disk = resolve_object_disk_path(app, &src_info).await?;
@@ -1230,6 +1253,14 @@ mod tests {
     use super::*;
     use atlas_common::crypto::{md5_hex, sha256_hex};
     use bytes::Bytes;
+
+    #[test]
+    fn directory_range_bound_handles_unicode() {
+        assert_eq!(prefix_end("a/").as_deref(), Some("a0"));
+        assert_eq!(prefix_end("é\u{d7ff}").as_deref(), Some("é\u{e000}"));
+        assert_eq!(prefix_end("x\u{10ffff}").as_deref(), Some("y"));
+        assert!(prefix_end("\u{10ffff}").is_none());
+    }
 
     fn fragmented_body(raw: &[u8], frame_size: usize) -> Body {
         let frames: Vec<Result<Bytes, std::io::Error>> = raw
