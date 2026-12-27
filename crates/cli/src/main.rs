@@ -8,6 +8,7 @@
 //!   atlas keys         ls, create, revoke, rm
 //!   atlas accounts     ls, create, info, rm
 //!   atlas openapi      fetch GET /openapi.json
+//!   atlas render       submit, inspect and fetch GPU render jobs
 //!
 //! HOMELAB SERVER CONTROL (SSH / WoL / Docker):
 //!   atlas              interactive SSH session (execs `ssh atlas`)
@@ -66,6 +67,7 @@ fn main() {
         Some("keys") => cmd::iam::run_keys(&args[1..]),
         Some("accounts") => cmd::iam::run_accounts(&args[1..]),
         Some("openapi") => cmd::openapi::run(&args[1..]),
+        Some("render") => cmd::render::run(&args[1..]),
 
         // ── Homelab machine & build control ──────────────────────────────────
         Some("boot") | Some("up") | Some("wake") => machine::boot(),
@@ -111,6 +113,7 @@ fn help() {
          atlas photos     search | similar | upload | get | people | albums | stats\n  \
          atlas keys       ls | create <name> | revoke <id> | rm <id>\n  \
          atlas accounts   ls | create <name> | info <id> | rm <id>\n  \
+         atlas render     info | submit | list | status | wait | logs | cancel | fetch | purge  {DIM}(separate render credentials){RESET}\n  \
          atlas openapi    fetch GET /openapi.json [--out FILE]\n\n\
          SSH & MACHINE\n  \
          atlas                SSH into atlas\n  \

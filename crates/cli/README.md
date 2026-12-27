@@ -28,6 +28,57 @@ permissions) or pass `ATLAS_URL` + `ATLAS_API_KEY` (`ATLK…:atls_…` or
 
 ---
 
+## Render queue
+
+`atlas render` uses a dedicated render token. Configure `ATLAS_RENDER_URL` and
+`ATLAS_RENDER_TOKEN` in the environment or save a private
+`~/.config/atlas/render.json` with mode `0600`. Use the server's tailnet address
+and the render port. Keep the token out of command arguments and project files.
+
+```json
+{
+  "url": "http://atlas.your-tailnet.ts.net:8790",
+  "token": "<render token>"
+}
+```
+
+With a userspace Tailscale client, set `proxy` or `ATLAS_RENDER_PROXY` to a
+local `socks5h://` endpoint. If the client only offers `tailscale nc`, use the
+server's numeric tailnet IPv4 address over HTTP and set `tailscale_bin` and
+`tailscale_socket` to absolute paths in the JSON file. Choose one connection
+method. The CLI ignores ambient HTTP proxies and does not follow redirects.
+
+```sh
+atlas render info
+atlas render submit ./scene --kind blender --entry scene.blend --dry-run
+job=$(atlas render submit ./scene --kind blender --entry scene.blend --start 1 --end 24)
+atlas render status "$job"
+atlas render logs "$job"
+atlas render wait "$job" && atlas render fetch "$job" --out preview.mp4
+```
+
+Use a dedicated project directory. The CLI streams a tar archive of its visible
+regular files, skipping common credential files, caches, virtual environments,
+`target` and `node_modules`. Links and special files are rejected. Inspect
+`--dry-run` before submitting. Existing `.tar`, `.tar.gz` and `.tgz` files are
+sent unchanged, including any secrets they contain. Review them separately.
+
+- `submit` prints a job ID by default. `--wait` waits for the final job record.
+  `--json` emits compact JSON. Use `--idempotency-key` to retry the same input.
+- Use `--manifest FILE` for JSON job settings. Explicit options override the
+  corresponding fields. Arguments after `--` replace the manifest's `args`.
+  Scripts can write to `$ATLAS_OUTPUT` or create files under `$ATLAS_OUTPUT_DIR`.
+- `list` shows visible jobs. `wait` returns nonzero for failed or cancelled jobs.
+  `cancel ID` requests cancellation. `purge ID` deletes a terminal job and its
+  stored files. Download and verify any results you need before purging.
+- `fetch ID [FILE] --out DEST` downloads one output by relative path.
+  `fetch ID --all --out DIR` creates a new directory and preserves the output
+  tree. Each file becomes visible only after its size and SHA-256 match. Existing
+  files are never overwritten. Pass `--partial` to explicitly recover files from
+  a failed or cancelled job.
+- Use `atlas render submit --help` for scene, encoding, parallelism and
+  checkpoint options. Omitting `--workers` lets the server select a worker count.
+
 ## Homelab Server & Build Control
 
 `atlas` also controls the atlas homelab server from a workstation. It wraps SSH for everyday access,

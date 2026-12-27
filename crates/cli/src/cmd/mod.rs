@@ -3,10 +3,13 @@
 
 pub mod auth;
 pub mod buckets;
+mod download;
 pub mod files;
 pub mod iam;
 pub mod openapi;
 pub mod photos;
+pub mod render;
+mod transport;
 
 use std::future::Future;
 use std::process::exit;
@@ -44,4 +47,19 @@ pub fn argv_with_name(name: &str, args: &[String]) -> Vec<String> {
     full.push(format!("atlas {name}"));
     full.extend(args.iter().cloned());
     full
+}
+
+fn print_json(value: &serde_json::Value, compact: bool) -> Result<()> {
+    let text = if compact {
+        serde_json::to_string(value)?
+    } else {
+        serde_json::to_string_pretty(value)?
+    };
+    // Escape bidi and other non-ASCII control characters even on an attached terminal.
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        println!("{}", crate::sanitize::sanitize_multiline(&text));
+    } else {
+        println!("{text}");
+    }
+    Ok(())
 }
