@@ -633,8 +633,9 @@ pub fn find_near_duplicates(assets: &[EmbedAssetInput]) -> Vec<NearDuplicatePair
     for i in 0..ordered.len() {
         let a = ordered[i];
         for b in &ordered[(i + 1)..] {
-            let delta = b.taken_at.signed_duration_since(a.taken_at).num_seconds();
-            if delta > NEAR_DUP_MAX_GAP_SECS {
+            // Match the exact PostgreSQL interval used by rebuild_graph.
+            let delta = b.taken_at.signed_duration_since(a.taken_at);
+            if delta > chrono::Duration::seconds(NEAR_DUP_MAX_GAP_SECS) {
                 break;
             }
             if let Some(sim) = cosine_similarity(&a.vec, &b.vec)
@@ -649,7 +650,7 @@ pub fn find_near_duplicates(assets: &[EmbedAssetInput]) -> Vec<NearDuplicatePair
                     src_id,
                     dst_id,
                     similarity: sim,
-                    delta_seconds: delta as f64,
+                    delta_seconds: delta.as_seconds_f64(),
                 });
             }
         }
@@ -1338,6 +1339,24 @@ mod tests {
 
         // Short < 3 char name is ignored.
         assert!(idx.find_mentions("Bo was here").is_empty());
+    }
+
+    #[test]
+    fn duplicate_window_keeps_subsecond_precision() {
+        let start = ts(2025, 5, 1, 12, 0, 0);
+        let sample = |id: &str, micros| EmbedAssetInput {
+            id: id.into(),
+            taken_at: start + chrono::Duration::microseconds(micros),
+            vec: vec![1.0, 0.0],
+        };
+        let pairs = find_near_duplicates(&[
+            sample("a", 0),
+            sample("b", 300_000_000),
+            sample("c", 300_000_500),
+        ]);
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].delta_seconds, 300.0);
+        assert_eq!(pairs[1].delta_seconds, 0.0005);
     }
 
     #[test]
