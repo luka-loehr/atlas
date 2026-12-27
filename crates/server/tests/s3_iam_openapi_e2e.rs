@@ -8,6 +8,9 @@
 //! - Bidirectional `files` <-> `/v1/drive` and `media` <-> `/v1/assets` + `/v1/media/search`
 //! - Migration 0017 lossless backfill of pre-existing `assets` and `drive_files`
 
+#[path = "support/aws_chunked.rs"]
+mod aws_chunked;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,7 +20,10 @@ use atlas_common::models::{
     CreateKeyRequest, CreateKeyResponse, ListObjectsResponse, MediaSearchResponse, PresignRequest,
     PresignResponse,
 };
-use atlas_common::s3::{EMPTY_SHA256, STREAMING_SHA256_PAYLOAD, sign_request_headers};
+use atlas_common::s3::{
+    ChunkSigContext, EMPTY_SHA256, STREAMING_SHA256_PAYLOAD, derive_signing_key,
+    parse_authorization_header, sign_request_headers,
+};
 use atlas_server::{App, AppState, Config, build_router, iam, photos, system};
 use chrono::Utc;
 use deadpool_postgres::Pool;
@@ -512,7 +518,6 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
 
     // 5e. Streaming `aws-chunked` upload (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`)
     let chunked_path = "/s3/projects/forms/chunked-note.txt";
-    let chunked_body = b"6;chunk-signature=00\r\nhello \r\n5;chunk-signature=00\r\nworld\r\n0;chunk-signature=00\r\n\r\n";
     let (auth, amz_date, sha) = sign_request_headers(
         ak,
         sk,
@@ -524,6 +529,19 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         STREAMING_SHA256_PAYLOAD,
         Utc::now(),
     );
+    let seed = parse_authorization_header(&auth).unwrap();
+    let scope = seed.scope;
+    let key = derive_signing_key(sk, &scope.date, &scope.region, &scope.service);
+    let ctx = ChunkSigContext {
+        signing_key: &key,
+        amz_date: &amz_date,
+        scope_str: &format!(
+            "{}/{}/{}/aws4_request",
+            scope.date, scope.region, scope.service
+        ),
+        seed_signature: &seed.signature,
+    };
+    let chunked_body = aws_chunked::build_signed_aws_chunked(&ctx, &[b"hello ", b"world"]);
     let chunked_put = h
         .client
         .put(format!("{}{chunked_path}", h.base_url))
@@ -531,7 +549,7 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         .header("Authorization", auth)
         .header("x-amz-date", amz_date)
         .header("x-amz-content-sha256", sha)
-        .body(chunked_body.to_vec())
+        .body(chunked_body)
         .send()
         .await
         .unwrap();
