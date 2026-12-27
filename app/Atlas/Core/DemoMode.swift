@@ -781,14 +781,26 @@ final class DemoStore: @unchecked Sendable {
         }
     }
 
-    func driveMove(files: [Int], folders: [Int], to target: Int?) {
+    func driveMove(files: [Int], folders: [Int], to target: Int?) throws {
+        enum MoveError: Error { case invalidDestination }
         let fileSet = Set(files)
         let folderSet = Set(folders)
-        lock.withLock {
+        try lock.withLock {
+            // The picker can be stale. Check the entire destination path
+            // before changing any part of a mixed selection.
+            let byID = Dictionary(uniqueKeysWithValues: driveFolders.map { ($0.id, $0) })
+            var blocked = folderSet
+            var cursor = target
+            while let id = cursor {
+                guard blocked.insert(id).inserted, let folder = byID[id] else {
+                    throw MoveError.invalidDestination
+                }
+                cursor = folder.parentID
+            }
             for i in driveFiles.indices where fileSet.contains(driveFiles[i].id) {
                 driveFiles[i].folderID = target
             }
-            for i in driveFolders.indices where folderSet.contains(driveFolders[i].id) && driveFolders[i].id != target {
+            for i in driveFolders.indices where folderSet.contains(driveFolders[i].id) {
                 driveFolders[i].parentID = target
             }
         }

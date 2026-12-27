@@ -3,6 +3,38 @@ import Foundation
 
 private enum FixtureError: Error { case offline }
 
+private final class DemoMoveFixture {
+    let lock = NSLock()
+    var driveFiles: [(id: Int, folderID: Int?)] = [(1, nil)]
+    var driveFolders: [(id: Int, parentID: Int?)] = [(1, nil), (2, 1), (3, 2), (4, nil)]
+
+    func checkMoves() throws {
+        func reject(_ folders: [Int], to target: Int) {
+            let before = driveFolders.map(\.parentID)
+            do {
+                try driveMove(files: [1], folders: folders, to: target)
+                preconditionFailure("Accepted an invalid demo destination")
+            } catch {
+                precondition(driveFiles[0].folderID == nil)
+                precondition(driveFolders.map(\.parentID) == before)
+            }
+        }
+
+        reject([1], to: 1) // self
+        reject([1], to: 2) // immediate child
+        reject([4, 1], to: 3) // grandchild, with another folder and a file
+        reject([], to: 99) // destination removed since the picker opened
+        driveFolders[0].parentID = 3
+        reject([4], to: 2) // a pre-existing loop
+        driveFolders[0].parentID = nil
+
+        try driveMove(files: [1], folders: [4], to: 3)
+        precondition(driveFiles[0].folderID == 3 && driveFolders[3].parentID == 3)
+        try driveMove(files: [1], folders: [4], to: nil)
+        precondition(driveFiles[0].folderID == nil && driveFolders[3].parentID == nil)
+    }
+}
+
 /// A suspended load lets us choose the completion order without sleep timers.
 @MainActor private final class Gate {
     private var resume: CheckedContinuation<String, Never>?
@@ -106,5 +138,6 @@ private func checkExports() throws {
 
 await checkLoading()
 try await checkTable()
+try DemoMoveFixture().checkMoves()
 try checkExports()
 print("Files tests passed")

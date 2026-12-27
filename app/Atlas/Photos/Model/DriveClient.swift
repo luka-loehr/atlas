@@ -204,7 +204,7 @@ struct DriveClient: Sendable {
     }
 
     func move(files: [Int] = [], folders: [Int] = [], to folder: Int?) async throws {
-        if isDemo { DemoStore.shared.driveMove(files: files, folders: folders, to: folder); return }
+        if isDemo { try DemoStore.shared.driveMove(files: files, folders: folders, to: folder); return }
         try await send("POST", "/move", ["files": files, "folders": folders, "to": folder])
     }
 
