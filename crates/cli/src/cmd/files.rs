@@ -12,7 +12,7 @@ use atlas_common::s3::presign_url;
 use atlas_common::validate::{is_valid_bucket_name, normalize_object_key, uri_encode};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use futures_util::stream::{self, StreamExt, TryStreamExt};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::Value;
 
 use crate::client::{AtlasClient, DEFAULT_MULTIPART_THRESHOLD_MB, hash_file_sha256};
@@ -599,6 +599,33 @@ async fn cmd_cp(client: &AtlasClient, src: &str, dst: &str, recursive: bool) -> 
     Ok(())
 }
 
+/// Stop admitting work at the first error. Dropping an in-flight transfer
+/// would skip its temporary file cleanup or multipart abort.
+async fn sync_transfers<F>(
+    mut queued: impl Iterator<Item = F>,
+    concurrency: usize,
+) -> Result<(usize, usize)>
+where
+    F: Future<Output = Result<bool>>,
+{
+    let mut active: FuturesUnordered<_> = queued.by_ref().take(concurrency).collect();
+    let (mut changed, mut skipped) = (0, 0);
+    while let Some(outcome) = active.next().await {
+        match outcome {
+            Ok(true) => changed += 1,
+            Ok(false) => skipped += 1,
+            Err(first) => {
+                while active.next().await.is_some() {}
+                return Err(first);
+            }
+        }
+        if let Some(next) = queued.next() {
+            active.push(next);
+        }
+    }
+    Ok((changed, skipped))
+}
+
 async fn cmd_sync(
     client: &AtlasClient,
     src: &str,
@@ -647,8 +674,8 @@ async fn cmd_sync(
             let empty_meta = BTreeMap::new();
             let empty_meta_ref = &empty_meta;
 
-            let outcomes: Vec<bool> = stream::iter(local_files)
-                .map(|(rel, full_path)| async move {
+            let (uploaded, skipped) = sync_transfers(
+                local_files.into_iter().map(|(rel, full_path)| async move {
                     let local_size = tokio::fs::metadata(&full_path)
                         .await
                         .with_context(|| format!("cannot stat {}", full_path.display()))?
@@ -692,13 +719,10 @@ async fn cmd_sync(
                         );
                     }
                     Ok(true)
-                })
-                .buffer_unordered(concurrency)
-                .try_collect()
-                .await?;
-
-            let uploaded = outcomes.iter().filter(|&&changed| changed).count();
-            let skipped = outcomes.len() - uploaded;
+                }),
+                concurrency,
+            )
+            .await?;
 
             let mut deleted = 0usize;
             if delete {
@@ -757,8 +781,8 @@ async fn cmd_sync(
             }
 
             let remote_ref = &remote;
-            let outcomes: Vec<bool> = stream::iter(tasks)
-                .map(|(obj, out_path)| async move {
+            let (downloaded, skipped) = sync_transfers(
+                tasks.into_iter().map(|(obj, out_path)| async move {
                     let needs_download = match tokio::fs::metadata(&out_path).await {
                         Ok(meta) if meta.is_file() => {
                             if obj.size as u64 != meta.len() {
@@ -795,13 +819,10 @@ async fn cmd_sync(
                         );
                     }
                     Ok(true)
-                })
-                .buffer_unordered(concurrency)
-                .try_collect()
-                .await?;
-
-            let downloaded = outcomes.iter().filter(|&&changed| changed).count();
-            let skipped = outcomes.len() - downloaded;
+                }),
+                concurrency,
+            )
+            .await?;
 
             let mut deleted = 0usize;
             if delete && local_root.is_dir() {
@@ -1129,6 +1150,39 @@ fn walk_dir(root: &Path, current: &Path, out: &mut Vec<(String, PathBuf)>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sync_drains_active_transfers_without_admitting_more_after_an_error() {
+        let finish = tokio::sync::Notify::new();
+        let drained = std::cell::Cell::new(false);
+        let transfers = (0..3).map(|i| {
+            let finish = &finish;
+            let drained = &drained;
+            async move {
+                match i {
+                    0 => {
+                        finish.notified().await;
+                        drained.set(true);
+                        bail!("second failure")
+                    }
+                    1 => {
+                        finish.notify_one();
+                        bail!("first failure")
+                    }
+                    _ => panic!("a new transfer was started after the first error"),
+                }
+            }
+        });
+        let error = sync_transfers(transfers, 2).await.unwrap_err();
+        assert_eq!(error.to_string(), "first failure");
+        assert!(drained.get());
+    }
+
+    #[tokio::test]
+    async fn sync_counts_all_completed_and_skipped_transfers() {
+        let transfers = (0..7).map(|n| async move { Ok(n % 2 == 0) });
+        assert_eq!(sync_transfers(transfers, 2).await.unwrap(), (4, 3));
+    }
 
     #[test]
     fn parses_remote_paths() {
