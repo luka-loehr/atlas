@@ -8,13 +8,15 @@ its backing filesystem, so adding the readings would double count space.
 The default pools are `/var/lib/kiste`, `/var/lib/atlas-render`, `/srv/bulk`
 and `/srv/bulk-backup`. Set `DISK_GUARD_POOLS` to a colon-separated list
 to require specific mounts. An absent required mount is critical. An empty
-list disables pool checks. The host needs Python 3 and GNU coreutils.
+list disables pool checks. The host needs Bash, Python 3, GNU coreutils,
+`awk` and `mountpoint` from util-linux.
 
 In JSON, `level` is the worst level across all volumes. `primary_level` and
 the existing numeric fields describe the primary mount. Each entry in
 `pools` has its own level, percentage and byte counters. A null percentage
-means the measurement was unavailable. The build floor and trend apply
-only to the primary mount. A small healthy spool cannot block a build.
+means the pool measurement was unavailable. If the primary measurement
+fails, the guard exits 2 without publishing a report. The build floor and
+trend apply only to the primary mount.
 
 ```bash
 atlas-disk-guard --status        # where we are now, no alerts
@@ -35,10 +37,10 @@ minutes after boot.
 `install.sh` renders `atlas-disk-guard.service`/`.timer` into
 `/etc/systemd/system` (via `../lib/install-unit.sh`), links
 `/usr/local/bin/atlas-disk-guard` to `disk-guard.sh` in the checkout, and
-enables and starts the timer. The unit runs as the installing user with
-`DISK_GUARD_STATE_DIR=/var/lib/atlas/health`; `install.sh` creates that
-directory owned by that user. Run by hand, the script keeps its state in
-`~/atlas-health` instead.
+enables and starts the timer. The unit expects the checkout at `~/atlas`
+and runs as the installing user. The installer creates `/var/lib/atlas/health`
+for that user and the unit sets `DISK_GUARD_STATE_DIR` to this directory.
+Direct runs default to `~/atlas-health`.
 
 ```bash
 systemctl list-timers atlas-disk-guard.timer
@@ -46,11 +48,11 @@ journalctl -u atlas-disk-guard.service -n 50
 journalctl -p err -b | grep disk-guard          # just the alerts
 ```
 
-## The floor: 80 G
+## The 80 GiB build floor
 
-**Builds refuse to start below 80 GiB free.** That is the decision; here is the
-arithmetic behind it, so anyone changing it redoes the arithmetic rather than
-picking a rounder number.
+**`--require-free` exits 1 below 80 GiB free on the primary filesystem.**
+The [Atlas installer](../atlas/install.sh) runs this check when the guard is
+installed. Other builds must call the gate explicitly.
 
 - A cold full `cargo test --workspace` on a large workspace costs roughly
   20–35 G of `target/`. The largest tree observed was 35 G (inflated by a
@@ -70,10 +72,13 @@ picking a rounder number.
 
 ## What fires an alert
 
+The highest applicable level wins. A missing required pool or any mounted
+pool that cannot be measured counts as critical.
+
 | Level | Condition |
 |---|---|
 | `warn` | ≥ 85% used |
-| `critical` | ≥ 90% used, **or** free below the 80 G floor while still under the warn threshold |
+| `critical` | ≥ 90% used or less than 80 GiB free on the primary filesystem at any usage percentage |
 | `emergency` | ≥ 95% used |
 | `warn` (trend) | green now, but the burn rate reaches the floor within 60 min for **two consecutive** intervals |
 | recovery | back to ok after any alert |
@@ -99,9 +104,9 @@ writer actually runs out against. Root-owned writers (the docker daemon, hence
 Postgres) get that reserve as a last cushion after everything else has failed —
 which is the right way round, but do not plan on it.
 
-Alerts go to the journal at `err` priority (`journalctl -p err -b`). Repeat
-alerts at an unchanged level are suppressed for 6 h; an *escalation* is always
-sent immediately.
+Under systemd, alerts go to the journal at `err` priority. A level above the
+last reported alert triggers an immediate alert. Reminders wait six hours.
+Direct runs print alerts to standard error.
 
 The guard is purely advisory: it never deletes anything, and it does not touch
 `~/photos`, `~/drive/blobs`, Postgres, or `/srv/backups`.

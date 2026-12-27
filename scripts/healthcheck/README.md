@@ -10,9 +10,9 @@ the sleep-when-idle box awake.
 | Check | How |
 |---|---|
 | `build` | `cargo check --locked --workspace` in the checkout (`~/atlas`, override with `ATLAS_REPO`) |
-| `server-http` | `GET 127.0.0.1:8787/health` → 200 (the one route that needs no token) |
+| `server-http` | `GET 127.0.0.1:8787/health` → 200 without a token |
 | `ml-http` | `GET 127.0.0.1:8786/health` → 200 or a confirmed GPU lease while ML is paused |
-| `docker-stack` | `atlas-postgres` running+healthy |
+| `docker-stack` | `atlas-postgres` is running and, if Docker reports health, healthy |
 | `postgres` | `pg_isready` + `SELECT 1` as user `atlas`, db `atlas`, inside the container |
 
 During a render, Atlas can release the GPU by stopping ML. The scheduler then
@@ -21,26 +21,23 @@ planned downtime only while the renderer is active and the file is under 45
 seconds old. A failed ML unit always fails the lease check. The durable restart
 marker remains private to the renderer.
 
-Service checks retry (default 12 × 10 s under systemd, 3 × 10 s interactive —
-override with `ATLAS_HEALTH_RETRIES` / `ATLAS_HEALTH_RETRY_SLEEP`) because
-containers need a moment after boot/resume. The build check runs once.
-
-Check ids are written verbatim into `status.json` and
-`history.log`; nothing reads them back, so they are a label, not an interface.
+Each service check gets up to 12 attempts under systemd or 3 when run directly,
+with 10 seconds between attempts. Set `ATLAS_HEALTH_RETRIES` and
+`ATLAS_HEALTH_RETRY_SLEEP` to change these values. The build check runs once.
 
 ## Where to see results
 
-The systemd units write to `/var/lib/atlas/health` (they set
-`ATLAS_HEALTH_DIR`); a direct run of `healthcheck.sh` defaults to
-`~/atlas-health`. In that directory:
+The systemd units set `ATLAS_HEALTH_DIR` to `/var/lib/atlas/health`.
+A direct run of `healthcheck.sh` defaults to `~/atlas-health`.
 
-- `status.json` — machine-readable result of the last run
-  (overall `ok`, per-check `ok`/`seconds`/`detail` incl. compiler errors)
-- `last-run.log` — full log of the last run
-- `history.log` — one line per run, e.g. `2026-07-25T16:00:00Z OK`
-  or `… FAIL: build`
-- `systemctl status atlas-healthcheck` — the boot/on-demand unit shows
-  failed when the last check was red
+- `status.json` — overall `ok` and per-check `name`, `ok`, `seconds` and
+  `detail` (last 2,000 characters of the final attempt)
+- `last-run.log` — check outcomes and the final output of failed checks
+- `history.log` — one line per completed report, with the time and either
+  `OK` or `FAIL` followed by the failed check names
+
+Use `systemctl status atlas-healthcheck` for boot and on-demand runs.
+After waking the host, check `systemctl status atlas-healthcheck-resume`.
 
 ## Install / run
 
@@ -50,13 +47,15 @@ sudo systemctl start atlas-healthcheck        # run now via systemd
 ~/atlas/scripts/healthcheck/healthcheck.sh    # or run directly
 ```
 
-Exit code 0 = all green, 1 = at least one check failed.
+Exit code 0 means all checks passed. Code 1 means at least one check failed.
+Code 2 indicates a setup or report publication error.
 
-The units run as the installing user; `install.sh` creates their result
+The units run as the installing user. `install.sh` creates their result
 directory `/var/lib/atlas/health` owned by that user.
 
-The units run the script straight out of the checkout, so re-run `install.sh`
-after a pull that renames or moves it.
+The supplied units run `~/atlas/scripts/healthcheck/healthcheck.sh`.
+`ATLAS_REPO` changes the directory for `cargo check` only. If you move the
+checkout, update both units' `ExecStart` paths and set `ATLAS_REPO` accordingly.
 
 ## Files
 

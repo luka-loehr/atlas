@@ -217,6 +217,8 @@ artifacts. Print lines such as `ATLAS_PROGRESS 4/12` to update the status.
 flags override corresponding fields. Replace underscores with hyphens for CLI
 flags, for example `--timeout-secs`. Arguments after `--` replace `args`.
 The runtime substitutes `{output}` and `{output_dir}` inside each argument.
+Blender Python scripts receive these arguments after `--`. The `.blend`
+preset ignores `args` and uses the scene settings below.
 
 ```json
 {
@@ -234,7 +236,7 @@ The runtime substitutes `{output}` and `{output_dir}` inside each argument.
 | Fields | Meaning and defaults |
 | --- | --- |
 | `kind`, `entry`, `args` | Choose a runtime and a project-relative entry. Only FFmpeg permits an absent entry. Arguments are an array of strings. |
-| `workers` | 1–8 per job. Omit for automatic selection. Blender defaults to two workers for multiple frames up to three megapixels with at least 4800 MiB of GPU budget. Larger frames default to one. Remotion uses this as concurrency. Scripts decide how to use it. |
+| `workers` | 1–8 per job. The default is one, or two for a `.blend` scene with multiple frames up to three megapixels and at least 4800 MiB of GPU budget. Remotion uses this as concurrency. Scripts decide how to use it. |
 | `vram_mib` | Total estimated GPU memory for the job, including all workers. Minimum 256, maximum `vram_budget_mib` from `info`. The server estimates this when omitted. |
 | `timeout_secs` | Execution deadline from 10 to 86,400 seconds. Default 7,200. Time in the queue is excluded. |
 | `width`, `height` | 1–16,384 each. Default 1920 × 1080. Blender movies require even dimensions. |
@@ -258,8 +260,11 @@ atlas render submit ./clip --kind ffmpeg --entry input.mp4 -- \
 
 Use `--keep-frames` on the **first** Blender movie job if you may need to
 resume it. The default encoding path removes temporary frames as it goes.
-For a PNG sequence use `--codec png`. A single PNG takes the output filename.
-Multiple frames use `frame_0001.png`, `frame_0002.png` and so on.
+For a PNG sequence use `--codec png`. Multiple frames use `frame_0001.png`,
+`frame_0002.png` and so on. Automatic resume looks only for top-level
+files named `frame_<number>.png`. A single PNG defaults to
+`render.png`. To reuse it later, set the matching name on the first job,
+for example `--output frame_0001.png` for frame 1.
 
 Submit the same project again with `--resume-from ID` to mount the previous
 job's output directory read-only at `/previous`. The source must belong to you,
