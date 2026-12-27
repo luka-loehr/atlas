@@ -283,7 +283,7 @@ shell features, invoke a shell: `atlas exec -- sh -c 'a && b'`.
 | `atlas dev [-b B] url\|logs\|stop` | print URL / follow dev logs / stop + tear down this project's route |
 | `atlas start [-b B]` | run the BUILT result of this branch (never builds) |
 | `atlas start [-b B] status\|logs\|stop` | inspect / tear down the started app |
-| `atlas deploy` | build + install atlas-server and atlas-ml on the server · `deploy logs\|status\|stop\|restart` |
+| `atlas deploy` or `atlas deploy install` | reset the server checkout to `origin/main`, build + install atlas-server and atlas-ml on the server · `deploy logs\|status\|stop\|restart` |
 | `atlas connect` | print the `atlas://connect?…` link that connects the iOS app (server address + token) |
 | `atlas share setup` | deploy [atlas-share](../../share/) to your Cloudflare account for share links; asks which of your domains links live on (`atlas-share.<domain>`) or uses workers.dev. `--domain D`, `--workers-dev`, `--url U` skip the question |
 | `atlas share status \| ls \| rm <id>` | is it live · live links with progress and time left · stop a link |
@@ -331,9 +331,14 @@ dev       = "pnpm dev --host 0.0.0.0 --port 3000"  # dev-server command
 start     = "pnpm start"     # run the BUILT artifact, for `atlas start` (default: detect)
 install   = "pnpm install"   # dep install before dev (default: detect from lockfile)
 repo      = "https://..."    # git URL to clone (default: this checkout's origin)
-port      = 3000             # port the server binds (default 3000; not 22, 2019, 5432, 8080, 8785-8787)
+port      = 3000             # port the server binds (default 3000)
 health    = "/api/health"    # path `atlas health` probes (default /)
 ```
+
+Choose a project port that is free on the host. Atlas reserves ports 22,
+2019, 5432, 8080 and 8785–8787. If the optional render and phone services
+are installed, also avoid their configured ports (8790 and 8792 in the
+service guides).
 
 See the [builder README](../../builder/README.md#configuration--atlastoml) for the
 full schema table, `[target.NAME]` semantics, and lockfile-based install/start

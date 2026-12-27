@@ -4,15 +4,48 @@
 use std::os::unix::process::CommandExt;
 use std::process::{Command, exit};
 
+use clap::{Parser, Subcommand};
+
 use crate::config::{config, ssh_host};
 use crate::ssh::{ensure_up, run_inherit};
 use crate::{DIM, GREEN, RED, RESET};
 
 const UNITS: &str = "atlas-server atlas-ml";
 
+#[derive(Parser)]
+#[command(
+    name = "atlas deploy",
+    about = "Manage atlas-server and atlas-ml over SSH. With no arguments, update the server checkout to origin/main and install both services."
+)]
+struct Deploy {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum Action {
+    /// Update the server checkout to origin/main, build and install both services
+    Install,
+    /// Follow both services' logs
+    Logs,
+    /// Show systemd status
+    Status,
+    /// Stop both services
+    Stop,
+    /// Restart both services
+    Restart,
+}
+
+fn parse_action(sub: &[String]) -> Result<Action, clap::Error> {
+    if sub.is_empty() {
+        return Ok(Action::Install);
+    }
+    Deploy::try_parse_from(crate::cmd::argv_with_name("deploy", sub)).map(|d| d.action)
+}
+
 pub(crate) fn deploy(sub: &[String]) {
-    match sub.first().map(String::as_str) {
-        Some("logs") => {
+    match parse_action(sub).unwrap_or_else(|err| err.exit()) {
+        Action::Logs => {
             let err = Command::new("ssh")
                 .args([
                     "-t",
@@ -26,16 +59,16 @@ pub(crate) fn deploy(sub: &[String]) {
         }
         // `systemctl status` exits non-zero for an inactive unit, which is an
         // answer, not a failure.
-        Some("status") => {
+        Action::Status => {
             run_inherit(Command::new("ssh").args([
                 "--",
                 ssh_host(),
                 &format!("systemctl status {UNITS} --no-pager --lines=0"),
             ]));
         }
-        Some("stop") => systemctl("stop", "Atlas services stopped"),
-        Some("restart") => systemctl("restart", "Atlas services restarted"),
-        _ => install(),
+        Action::Stop => systemctl("stop", "Atlas services stopped"),
+        Action::Restart => systemctl("restart", "Atlas services restarted"),
+        Action::Install => install(),
     }
 }
 
@@ -106,4 +139,29 @@ pub(crate) fn connect() {
     eprintln!(
         "{DIM}open this link on the iPhone (AirDrop, Notes, Messages) with Atlas installed{RESET}"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn deploy_parses_locally_before_contacting_the_host() {
+        let parse = |args: &[&str]| {
+            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+            parse_action(&args).map_err(|error| error.kind())
+        };
+        assert_eq!(parse(&[]), Ok(Action::Install));
+        assert_eq!(parse(&["install"]), Ok(Action::Install));
+        assert_eq!(parse(&["status"]), Ok(Action::Status));
+        assert_eq!(parse(&["logs"]), Ok(Action::Logs));
+        assert_eq!(parse(&["restart"]), Ok(Action::Restart));
+        assert_eq!(parse(&["stop"]), Ok(Action::Stop));
+        assert_eq!(parse(&["--help"]), Err(ErrorKind::DisplayHelp));
+        assert_eq!(parse(&["sttaus"]), Err(ErrorKind::InvalidSubcommand));
+        assert!(parse(&["install", "extra"]).is_err());
+        assert!(parse(&["--unknown"]).is_err());
+        assert!(parse(&["--"]).is_err());
+    }
 }
