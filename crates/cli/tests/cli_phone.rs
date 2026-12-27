@@ -51,6 +51,17 @@ impl Fixture {
                     })
                     .unwrap();
                     match uri.path() {
+                        "/v1/phones/large/screen" => {
+                            // Expose headers immediately, with no body buffered.
+                            let stream = futures_util::stream::once(async {
+                                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                Ok::<_, std::io::Error>(Bytes::from_static(b"png"))
+                            });
+                            ([
+                                ("content-type", "image/png"),
+                                ("content-length", "1152921504606846976"),
+                            ], axum::body::Body::from_stream(stream)).into_response()
+                        }
                         "/v1/phones/demo/screen" => {
                             ([("content-type", "image/png")], "png").into_response()
                         }
@@ -311,4 +322,23 @@ async fn scoped_credentials_and_validation() {
     assert!(out.status.success());
     f.received(Method::GET, "", Value::Null);
     assert!(f.calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn oversized_media_does_not_create_output() {
+    let mut f = Fixture::new().await;
+    let result = f
+        .run(
+            &["screen", "large", "--out", "missing/shot.png"],
+            b"",
+            false,
+        )
+        .await;
+    f.received(Method::GET, "/large/screen", Value::Null);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        error.contains("1152921504606846976 bytes") && error.contains("bytes free"),
+        "{error}"
+    );
+    assert!(!f.home.join("missing").exists());
 }

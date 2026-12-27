@@ -265,3 +265,95 @@ async fn explicit_socks_route_works_for_ip_endpoints() {
     assert_eq!(out.stdout, b"{}\n");
     proxy.await.unwrap();
 }
+
+#[tokio::test]
+async fn capacity_check_precedes_creation_and_artifact_requests() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.0.join("target")).unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let app = Router::new()
+        .route("/v1/render/jobs/{id}", get(|Path(id): Path<String>| async move {
+            let bytes = match id.as_str() {
+                "overflow" => u64::MAX,
+                "large" => 1 << 60,
+                _ => 6,
+            };
+            let output = |path, bytes| json!({"path":path, "bytes":bytes, "sha256":sha256_hex(b"frames")});
+            Json(json!({"status":"succeeded","outputs":[output("small.png",6u64),output("movie.mp4",bytes)]}))
+        }))
+        .route("/v1/render/jobs/{id}/files/{*file}", get(move || async move {
+            count.fetch_add(1, Ordering::Relaxed);
+            "frames"
+        }));
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fixture.save(&format!("http://{}", socket.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+
+    for (job, total) in [
+        ("large", (1u128 << 60) + 6),
+        ("overflow", u128::from(u64::MAX) + 6),
+    ] {
+        let out = fixture
+            .run(&["fetch", job, "--all", "--out", "target/all"], false)
+            .await;
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains(&format!("{total} bytes")), "{error}");
+        assert!(
+            error.contains("bytes free") && error.contains("one file") && error.contains("target"),
+            "{error}"
+        );
+        assert!(!fixture.0.join("target/all").exists());
+    }
+    let out = fixture
+        .run(
+            &[
+                "fetch",
+                "large",
+                "movie.mp4",
+                "--out",
+                "target/new/movie.mp4",
+            ],
+            false,
+        )
+        .await;
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("1152921504606846976 bytes") && error.contains("--out"),
+        "{error}"
+    );
+    assert!(!fixture.0.join("target/new").exists());
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+
+    // Other outputs do not consume space when just one file is requested.
+    fixture
+        .run(
+            &[
+                "fetch",
+                "large",
+                "small.png",
+                "--out",
+                "target/new/small.png",
+            ],
+            true,
+        )
+        .await;
+    assert_eq!(
+        fs::read(fixture.0.join("target/new/small.png")).unwrap(),
+        b"frames"
+    );
+    fixture
+        .run(&["fetch", "fits", "--all", "--out", "target/all"], true)
+        .await;
+    assert_eq!(
+        fs::read(fixture.0.join("target/all/movie.mp4")).unwrap(),
+        b"frames"
+    );
+    assert_eq!(requests.load(Ordering::Relaxed), 3);
+    server.abort();
+}

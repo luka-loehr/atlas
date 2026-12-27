@@ -145,6 +145,7 @@ dependencies = [
  "clap",
  "futures-util",
  "md-5",
+ "nix 0.32.0",
  "reqwest",
  "roxmltree 0.21.2",
  "serde",

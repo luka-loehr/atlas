@@ -118,6 +118,10 @@ impl Render {
         let mut saved = vec![];
         if all {
             let dir = out.unwrap_or_else(|| PathBuf::from(format!("render-{id}")));
+            // The sum of valid u64 file sizes can exceed u64. Check the
+            // complete manifest before creating a tree or fetching a byte.
+            let total = outputs.iter().map(|o| u128::from(o.bytes)).sum();
+            download::check_space(&dir, total, true)?;
             fs::create_dir(&dir).await.with_context(|| {
                 format!(
                     "choose a new output directory, failed to create {}",
@@ -137,10 +141,9 @@ impl Render {
                 None => bail!("multiple outputs, pass a relative file path or --all"),
             };
             let name = Path::new(&o.path).file_name().context("missing filename")?;
-            saved.push(
-                self.download(id, o, &out.unwrap_or_else(|| PathBuf::from(name)))
-                    .await?,
-            );
+            let dest = out.unwrap_or_else(|| PathBuf::from(name));
+            download::check_space(&dest, u128::from(o.bytes), false)?;
+            saved.push(self.download(id, o, &dest).await?);
         }
         Ok(json!({"files":saved}))
     }
