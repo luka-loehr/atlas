@@ -150,7 +150,7 @@ trap 'rm -rf "$work"' EXIT
 
 sync_repo_worker() {
   local idx=$1 full=$2 branch=$3 pushed=$4 dir="$DEST/$2"
-  local c=0 u=0 e=0 want ver_ts
+  local c=0 u=0 e=0 want ver_ts resolve=0 refs=0
   if [ ! -d "$dir/.git" ]; then
     if [ -e "$dir" ]; then
       echo "<4>github-sync: $dir exists without .git, moving it aside" >&2
@@ -167,7 +167,17 @@ sync_repo_worker() {
   # No FETCH_HEAD, so an hour without pushes changes no file.
   g -C "$dir" fetch --quiet --force --prune --prune-tags --no-write-fetch-head origin \
       '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' || { printf 'fail\n' > "$work/$idx"; return 1; }
-  if ! want=$(g -C "$dir" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}"); then
+  want=$(g -C "$dir" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}") || resolve=$?
+  if [ "$resolve" -ne 0 ]; then
+    # A branch can be renamed between listing and fetching. Only exit 1
+    # from both probes means an unborn checkout with no branches or tags.
+    # Include HEAD so a stale detached checkout cannot pass as empty.
+    g -C "$dir" show-ref --head --quiet || refs=$?
+    if [ "$resolve" -ne 1 ] || [ "$refs" -ne 1 ]; then
+      echo "<4>github-sync: $full cannot verify default branch '$branch'" >&2
+      printf 'fail\n' > "$work/$idx"
+      return 1
+    fi
     e=1
   elif [ "$(g -C "$dir" rev-parse -q --verify HEAD || true)" != "$want" ] \
        || [ "$(g -C "$dir" symbolic-ref -q --short HEAD || true)" != "$branch" ] \
