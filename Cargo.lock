@@ -211,6 +211,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-phoned"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "tower",
+]
+
+[[package]]
 name = "atlas-renderd"
 version = "0.9.0"
 dependencies = [
