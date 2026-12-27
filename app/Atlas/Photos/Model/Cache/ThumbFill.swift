@@ -92,10 +92,6 @@ final class ThumbFill {
         }
     }
 
-    private func refreshCounts() {
-        stored = min(Self.tiles ? GridTiles.shared.count : MediaStore.shared.thumbStats.count, total)
-    }
-
     /// Downloads one tile and takes it in.
     nonisolated private static func fetchTile(_ id: String, from url: URL) async throws {
         try await MediaFetch.shared.run("tile/\(id)", priority: .background) { _ in
@@ -114,11 +110,15 @@ final class ThumbFill {
         let missing = await Task.detached(priority: .utility) {
             ids.filter { !ThumbFill.stored($0) }
         }.value
-        refreshCounts()
+        guard !Task.isCancelled, generation == gen else { return }
+        // Unrelated cached photos must not count towards this library.
+        stored = ids.count - missing.count
         log.info("thumb fill: \(missing.count) of \(ids.count) missing")
         var next = 0
         while next < missing.count, !Task.isCancelled {
             if let reason = Self.pauseReason() {
+                if Self.tiles, paused == nil { await GridTiles.shared.flush() }
+                guard !Task.isCancelled, generation == gen else { break }
                 log.info("thumb fill paused: \(reason, privacy: .public)")
                 paused = reason
                 try? await Task.sleep(for: .seconds(30))
@@ -133,6 +133,7 @@ final class ThumbFill {
                     guard let id = it.next(),
                           let url = Self.tiles ? client.tileURL(id) : client.thumbURL(id, 512) else { return }
                     group.addTask(priority: .utility) {
+                        if Self.stored(id) { return (id, nil) }
                         do {
                             if Self.tiles {
                                 try await Self.fetchTile(id, from: url)
@@ -147,6 +148,7 @@ final class ThumbFill {
                 }
                 for _ in 0..<Self.concurrency { next() }
                 for await (id, error) in group {
+                    guard !Task.isCancelled, generation == gen else { group.cancelAll(); break }
                     if let error {
                         if let reason = Self.unavailable(error) { networkDown = reason; group.cancelAll() }
                         else if !MediaCache.isCancellation(error) {
@@ -157,9 +159,8 @@ final class ThumbFill {
                     if networkDown == nil { next() }
                 }
             }
-            if Self.tiles { GridTiles.shared.flush() }
-            guard !Task.isCancelled, generation == gen else { return }
-            refreshCounts()
+            if Self.tiles { await GridTiles.shared.flush(force: networkDown != nil) }
+            guard !Task.isCancelled, generation == gen else { break }
             if let networkDown {
                 log.info("thumb fill paused: \(networkDown, privacy: .public)")
                 paused = networkDown
@@ -169,13 +170,18 @@ final class ThumbFill {
             }
             // what is still missing after this batch failed; it is retried on
             // the next refresh instead of hammering the server now
+            stored += batch.count(where: Self.stored)
             next = batch.endIndex
         }
-        refreshCounts()
+        let persisted = Self.tiles ? await GridTiles.shared.flush() : true
+        guard !Task.isCancelled, generation == gen else { return }
+        let present = await Task.detached(priority: .utility) { ids.count(where: Self.stored) }.value
+        guard !Task.isCancelled, generation == gen else { return }
+        stored = present
         paused = nil
         log.info("thumb fill finished: \(self.stored)/\(self.total), \(self.failed) failed")
         // every tile is here: the 512 WebPs the grid used to draw go
-        if Self.tiles, complete, !UserDefaults.standard.bool(forKey: Self.purgedKey) {
+        if Self.tiles, persisted, complete, !UserDefaults.standard.bool(forKey: Self.purgedKey) {
             await Task.detached(priority: .utility) { MediaStore.shared.removeAllThumbs() }.value
             UserDefaults.standard.set(true, forKey: Self.purgedKey)
             log.info("thumb fill: all tiles here, pinned 512 thumbnails deleted")

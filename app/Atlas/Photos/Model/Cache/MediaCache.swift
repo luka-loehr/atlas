@@ -110,7 +110,7 @@ final class MediaCache {
     /// A grid thumbnail that is ready now, or nil.
     func gridImage(id: String, pixels: Int) -> PlatformImage? {
         if DemoStore.isDemoID(id) {
-            return DemoRenderer.shared.gridImage(id: id, pixels: pixels)
+            return DemoRenderer.shared.cachedGrid(id: id, pixels: pixels)
         }
         return gridRam.object(forKey: Self.gridKey(id, pixels) as NSString) ?? seeds[id]
     }
@@ -149,18 +149,6 @@ final class MediaCache {
         let key = Self.gridKey(id, pixels)
         nextToken += 1
         let token = nextToken
-        if DemoStore.isDemoID(id) {
-            let ticket = Ticket(key: key, token: token)
-            let op = BlockOperation {
-                let img = DemoRenderer.shared.gridImage(id: id, pixels: pixels)
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { done(img) }
-                }
-            }
-            op.queuePriority = urgent ? .veryHigh : .normal
-            Self.decodeQueue.addOperation(op)
-            return ticket
-        }
         if let job = jobs[key] {
             job.waiters[token] = done
             if urgent, let op = job.operation, !op.isExecuting { op.queuePriority = .veryHigh }
@@ -186,6 +174,23 @@ final class MediaCache {
     }
 
     private func decodeFromStore(_ job: GridJob, urgent: Bool) {
+        if DemoStore.isDemoID(job.id) {
+            // Procedural images can be expensive. Share the same queue, waiter
+            // cancellation and priority promotion as downloaded thumbnails.
+            let op = BlockOperation {
+                let image = DemoRenderer.shared.gridImage(id: job.id, pixels: job.pixels)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        job.operation = nil
+                        MediaCache.shared.finish(job, image)
+                    }
+                }
+            }
+            op.queuePriority = urgent ? .veryHigh : .low
+            job.operation = op
+            Self.decodeQueue.addOperation(op)
+            return
+        }
         // the path of a pinned thumbnail is fixed: decode it straight away,
         // a miss costs one failed open
         let file = MediaStore.shared.thumbURL(job.id)
