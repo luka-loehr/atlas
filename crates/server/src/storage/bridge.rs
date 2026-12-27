@@ -52,7 +52,7 @@ pub(super) async fn sync_files_object_to_drive(
     let existing = c
         .query_opt(
             "SELECT id FROM drive_files
-              WHERE folder_id IS NOT DISTINCT FROM $1 AND name = $2 AND trashed_at IS NULL",
+              WHERE (folder_id = $1 OR ($1 IS NULL AND folder_id IS NULL)) AND name = $2 AND trashed_at IS NULL",
             &[&parent_id, &file_name],
         )
         .await?;

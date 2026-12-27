@@ -36,6 +36,7 @@ mod trash;
 mod upload;
 
 pub use blobs::mime_for;
+pub(crate) use browse::SNIPPET_CHARS;
 pub use browse::fast_snippet;
 pub use trash::purge_expired;
 

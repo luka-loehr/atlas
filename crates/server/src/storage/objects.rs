@@ -27,7 +27,7 @@ use tower_http::services::ServeFile;
 
 use super::bridge::{ingest_media_bucket_object, sync_files_object_to_drive};
 use super::buckets::{enforce_quotas, require_bucket};
-use crate::drive::mime_for;
+use crate::drive::{SNIPPET_CHARS, mime_for};
 use crate::iam::Principal;
 use crate::{ApiError, ApiResult, App, util};
 
@@ -921,7 +921,7 @@ pub async fn list_objects(
         let rows = c
             .query(
                 &format!(
-                    "SELECT {OBJECT_COLS}, df.text
+                    "SELECT {OBJECT_COLS}, left(df.text, {SNIPPET_CHARS})
                        FROM objects o
                        LEFT JOIN drive_files df ON df.id = o.drive_file_id
                       WHERE o.bucket = $1

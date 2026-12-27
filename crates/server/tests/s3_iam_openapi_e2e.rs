@@ -1063,6 +1063,46 @@ async fn check_drive_batch(h: &TestHarness) {
         .get::<_, i64>(0)
     }
     assert_eq!(count(&c, "after/%").await, 1200);
+    let directory: Value = h
+        .client
+        .get(format!("{base}/folders/{folder}"))
+        .bearer_auth(&h.master_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(directory["files"].as_array().unwrap().len(), 1200);
+    c.execute("UPDATE drive_files SET text = 'found here ' || repeat('x', 300000) || ' hidden' WHERE name = '1.pdf' AND folder_id = $1", &[&folder]).await.unwrap();
+    // Matching uses the full column, including text outside the snippet budget.
+    for route in ["drive/search", "buckets/files/objects"] {
+        let list = if route == "drive/search" {
+            "files"
+        } else {
+            "objects"
+        };
+        for term in ["found here", "hidden"] {
+            let hits: Value = h
+                .client
+                .get(format!("{}/v1/{route}", h.base_url))
+                .query(&[("q", term)])
+                .bearer_auth(&h.master_token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(hits[list].as_array().unwrap().len(), 1);
+            let snippet = hits[list][0]["snippet"].as_str().unwrap_or_default();
+            if term == "hidden" {
+                assert!(snippet.is_empty());
+            } else {
+                assert!(snippet.starts_with(term) && snippet.ends_with('…'));
+            }
+        }
+    }
     let duplicates = c
         .query(
             "INSERT INTO drive_files (folder_id, name, hash, size_bytes)
