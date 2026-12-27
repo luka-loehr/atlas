@@ -2,6 +2,21 @@
 
 All notable changes to Atlas are documented in this file.
 
+## [0.10.0] - 2026-12-27
+
+Atlas Files can show which folders use the most space, preview a sync and verify transferred bytes. The Apple apps handle large libraries more smoothly, and iOS checks stored originals before offering to free space.
+
+### What changed
+
+- **Files** adds `atlas files du`, complete paginated listings and resumable grouped views. Sync can check content before replacing local copies or pruning old files.
+- **Drive** batches catalog updates, makes folder changes atomic and uses indexed lookups. The Mac app retries failed listings and guards against partial deletions.
+- **Photos** verifies stored originals on demand. iOS limits cleanup to eligible single-resource items. Grid caching and thumbnail loading do less repeated work.
+- **Search** returns Unicode-safe excerpts and limits speech citations to matching timestamps. Cancelled searches release the embedding model.
+- **Rendering** avoids loading artifact lists for queue snapshots and checks disk space before downloads. A renewable lease distinguishes planned ML pauses from service failures.
+- **Phone automation** validates staged settings before applying them and checks available space for media with a known size.
+- **Sharing** checks stored sizes before resuming uploads and builds valid ZIP archives when only some items carry checksums.
+- **Operations** reports storage pools separately, checks all four service states, and validates proxy settings before switching configurations. The OpenAPI schema now declares required path parameters.
+
 ## Follow-up to 0.9.0 - 2026-12-27
 
 ### Changed
