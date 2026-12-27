@@ -180,12 +180,22 @@ fn router(state: Shared) -> Router {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
-    let path = std::env::args_os()
-        .nth(1)
-        .context("usage: atlas-phoned CONFIG.json")?;
+    const USAGE: &str = "usage: atlas-phoned [--check-config] CONFIG.json";
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next().context(USAGE)?;
+    let check_only = first == "--check-config";
+    let path = if check_only {
+        args.next().context(USAGE)?
+    } else {
+        first
+    };
+    ensure!(args.next().is_none(), USAGE);
     let config: Config =
         serde_json::from_slice(&std::fs::read(path)?).context("read phone configuration")?;
     config.validate()?;
+    if check_only {
+        return Ok(());
+    }
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;

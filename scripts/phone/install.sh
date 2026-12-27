@@ -24,9 +24,18 @@ install -d -o atlas-phone -g atlas-phone -m 0700 /var/lib/atlas-phone /var/lib/a
 install -d -o root -g atlas-phone -m 0750 /etc/atlas-phone
 install -d -o root -g root -m 0755 /usr/local/lib/atlas-phone
 [[ -d $rules ]] || install -d -m 0755 "$rules"
-# Use validated serials only. Leave unrelated devices under their existing rules.
+# Use validated serials only. Check the staged files as the actual service
+# account before replacing the current rules, configuration or executable.
+config=/etc/atlas-phone/config.json
+daemon=/usr/local/bin/atlas-phoned
+install -m 0640 -o root -g atlas-phone "$2" "$config.new"
+install -m 0755 "$1" "$daemon.new"
+if ! runuser -u atlas-phone -- "$daemon.new" --check-config "$config.new"; then
+    rm -f "$config.new" "$daemon.new"
+    exit 1
+fi
 rule=90-atlas-phone.rules
-python3 - "$2" > "/etc/atlas-phone/serials.new" <<'PY'
+python3 - "$config.new" > "/etc/atlas-phone/serials.new" <<'PY'
 import json, re, sys
 with open(sys.argv[1]) as f:
     cfg = json.load(f)
@@ -44,10 +53,8 @@ while read -r serial; do
     printf 'ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{serial}=="%s", OWNER:="root", GROUP:="atlas-phone", MODE:="0660"\n' "$serial"
 done < /etc/atlas-phone/serials.new > "$rules/$rule.new"
 mv "$rules/$rule.new" "$rules/$rule"
-install -m 0640 -o root -g atlas-phone "$2" /etc/atlas-phone/config.json.new
-mv /etc/atlas-phone/config.json.new /etc/atlas-phone/config.json
-install -m 0755 "$1" /usr/local/bin/atlas-phoned.new
-mv /usr/local/bin/atlas-phoned.new /usr/local/bin/atlas-phoned
+mv "$config.new" "$config"
+mv "$daemon.new" "$daemon"
 install -m 0755 "$3" /usr/local/lib/atlas-phone/adb.new
 mv /usr/local/lib/atlas-phone/adb.new /usr/local/lib/atlas-phone/adb
 install -m 0644 atlas-phone-adb.service atlas-phoned.service "$units/"

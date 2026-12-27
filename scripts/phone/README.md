@@ -22,7 +22,8 @@ the config, USB serials, keys and recordings outside version control.
 
 ## Install
 
-1. Install a recent Rust toolchain, systemd, Python 3, udev, Tailscale and
+1. Install a recent Rust toolchain, systemd, Python 3, udev, `runuser`
+   (util-linux), Tailscale and
    the Linux [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools).
    Enable USB debugging on each phone you own or administer. Use a data cable
    and read its serial locally with `adb devices -l`. Finish any existing ADB
@@ -80,6 +81,11 @@ the config, USB serials, keys and recordings outside version control.
      /etc/atlas-phone/config.json /opt/platform-tools/adb
    systemctl is-active atlas-phone-adb atlas-phoned
    ```
+
+   The installer checks the candidate configuration as the service user before
+   replacing the active files. You can also run
+   `atlas-phoned --check-config CONFIG.json` locally. This checks the device
+   and client mappings without opening a socket or contacting a phone.
 
    The installer creates a dedicated unprivileged user, serial-specific USB
    rules, a private state directory and two systemd services. The ADB bridge
