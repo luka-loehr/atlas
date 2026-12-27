@@ -79,6 +79,34 @@ pub struct Embedder {
     pub slots: u32,
 }
 
+/// Requests can disappear on client disconnect, job timeout or when the
+/// other half of a try_join! fails. Release the idle-unload veto on drop.
+struct InFlight<'a>(&'a AtomicUsize);
+
+impl<'a> InFlight<'a> {
+    fn acquire(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A failed or cancelled startup must not leave /health stuck on "loading".
+struct Loading<'a>(&'a AtomicU8);
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .compare_exchange(LOADING, IDLE, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 struct Running {
     child: Child,
     /// the placeholder this server instance wants where an image goes
@@ -163,6 +191,7 @@ impl Embedder {
             self.program.display()
         );
         self.state.store(LOADING, Ordering::Relaxed);
+        let _loading = Loading(&self.state);
         let started = Instant::now();
         let mut child = Command::new(&self.program)
             .args(&self.args)
@@ -177,7 +206,6 @@ impl Embedder {
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {
             if let Some(status) = child.try_wait()? {
-                self.state.store(IDLE, Ordering::Relaxed);
                 bail!(
                     "llama.cpp server exited while loading ({status}); is {} there (`{} --list-devices`) and not out of memory?",
                     self.device,
@@ -194,7 +222,6 @@ impl Embedder {
                 break;
             }
             if Instant::now() > deadline {
-                self.state.store(IDLE, Ordering::Relaxed);
                 bail!("llama.cpp server did not become ready within 3 minutes");
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -228,26 +255,15 @@ impl Embedder {
         images: &[Vec<u8>],
         frames: bool,
     ) -> Result<Vec<f32>> {
-        let marker = {
+        let (marker, _in_flight) = {
             let mut running = self.running.lock().await;
-            if running
-                .as_mut()
-                .is_some_and(|r| r.child.try_wait().ok().flatten().is_some())
-            {
-                *running = None; // it died; start over
-            }
-            if running.is_none() {
-                *running = Some(self.start().await?);
-            }
-            let server = running.as_mut().expect("just started");
-            server.last_used = Instant::now();
-            // counted under the lock, so the idle check cannot stop the
-            // server between here and the request
-            self.in_flight.fetch_add(1, Ordering::SeqCst);
-            server.marker.clone()
+            let server = self.ensure_running(&mut running).await?;
+            // Counted under the lock, so the idle check cannot stop the
+            // server between here and the request.
+            (server.marker.clone(), InFlight::acquire(&self.in_flight))
         };
+
         let result = self.send(prompt(&marker), images, frames).await;
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
         if let Some(server) = self.running.lock().await.as_mut() {
             server.last_used = Instant::now();
         }
@@ -302,14 +318,27 @@ impl Embedder {
         Ok(vec)
     }
 
-    pub async fn warm(&self) -> Result<()> {
-        let mut running = self.running.lock().await;
+    async fn ensure_running<'a>(
+        &self,
+        running: &'a mut Option<Running>,
+    ) -> Result<&'a mut Running> {
+        if let Some(server) = running
+            && server.child.try_wait()?.is_some()
+        {
+            *running = None;
+            self.state.store(IDLE, Ordering::Relaxed);
+        }
         if running.is_none() {
             *running = Some(self.start().await?);
         }
-        if let Some(server) = running.as_mut() {
-            server.last_used = Instant::now();
-        }
+        let server = running.as_mut().expect("just started");
+        server.last_used = Instant::now();
+        Ok(server)
+    }
+
+    pub async fn warm(&self) -> Result<()> {
+        let mut running = self.running.lock().await;
+        self.ensure_running(&mut running).await?;
         Ok(())
     }
 
@@ -405,5 +434,51 @@ pub async fn unload_when_idle(worker: Arc<Worker>) {
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
         worker.embedder.unload_if_idle().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_a_search_allows_idle_unload() {
+        let mut embedder = Embedder::new(&Config::from_env().unwrap());
+        // Both HTTP requests will wait for a response. Never contact a model.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        embedder.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        embedder.url = format!("http://{}", listener.local_addr().unwrap());
+        embedder.idle_after = Duration::ZERO;
+        *embedder.running.lock().await = Some(Running {
+            child: Command::new("sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+            marker: String::new(),
+            last_used: Instant::now(),
+        });
+        tokio::select! {
+            result = embedder.embed_query("test") => panic!("unexpected response: {:?}", result.err()),
+            _ = async {
+                let _first = listener.accept().await.unwrap();
+                let _second = listener.accept().await.unwrap();
+                assert_eq!(embedder.in_flight.load(Ordering::SeqCst), 2);
+                embedder.unload_if_idle().await;
+                assert!(embedder.running.lock().await.is_some());
+            } => {}
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("test requests did not arrive"),
+        }
+        assert_eq!(embedder.in_flight.load(Ordering::SeqCst), 0);
+        embedder.unload_if_idle().await;
+        assert!(embedder.running.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_start_resets_health() {
+        let mut embedder = Embedder::new(&Config::from_env().unwrap());
+        embedder.program = std::env::temp_dir(); // exists but is not an executable
+        assert!(embedder.warm().await.is_err());
+        assert_eq!(embedder.state(), "idle");
     }
 }
