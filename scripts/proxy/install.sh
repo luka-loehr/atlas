@@ -23,9 +23,14 @@ fi
 
 # Base Caddy config (empty-but-ready: admin API on, routes added at runtime).
 sudo install -d -m755 /etc/atlas
-sudo install -m644 ../../proxy/caddy.json /etc/atlas/caddy.json
-# Refuse to install a config that will not parse — same guard as the firewall.
-caddy validate --config /etc/atlas/caddy.json
+# Validate exactly the bytes that will go live. Keep the current config
+# available for restarts until the staged file passes validation.
+candidate=$(sudo mktemp /etc/atlas/.caddy.json.XXXXXXXX)
+trap 'sudo rm -f -- "$candidate"' EXIT
+sudo install -m644 ../../proxy/caddy.json "$candidate"
+caddy validate --config "$candidate"
+sudo mv -f "$candidate" /etc/atlas/caddy.json
+trap - EXIT
 
 # Distro packages ship their own caddy.service / cloudflared.service in
 # /lib/systemd/system. Stop and disable them first; the atlas units copied to
