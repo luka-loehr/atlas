@@ -19,7 +19,7 @@ permissions) or pass `ATLAS_URL` + `ATLAS_API_KEY` (`ATLK…:atls_…` or
 | `atlas files put <local> <bucket/key>` | streaming upload with SigV4 (automatic 16 MiB S3 Multipart Upload above `--multipart-mb`, default 64 MiB) |
 | `atlas files get <bucket/key> [out \| -] [--range A-B]` | atomic streaming download or Range slice to file or stdout |
 | `atlas files cp <src> <dst> [-r]` | local↔remote or zero-reupload server-side `CopyObject` |
-| `atlas files sync <src> <dst> [--delete] [--dry-run]` | incremental directory↔bucket sync verified by size and SHA-256 |
+| `atlas files sync <src> <dst> [-j N] [--delete] [--dry-run]` | incremental directory↔bucket sync verified by size and SHA-256, with 8 concurrent transfers by default (1–32) |
 | `atlas files rm <bucket/key> [-r]` · `stat` · `search` · `presign` | single/batch delete, metadata & SHA-256 inspection, full-text search, online/offline SigV4 presigned URLs |
 | `atlas photos search <q>` · `similar <id>` · `upload <paths...>` · `get <id>` · `people` · `albums` · `stats` | semantic & OCR photo search, SHA-256 deduplicated library upload, original/WebP thumbnail download |
 | `atlas keys ls \| create <name> \| revoke <id> \| rm <id>` | mint scoped API/S3 keys (`--scopes`, `--buckets`, `--rps`, `--expires-days`) and revoke instantly |

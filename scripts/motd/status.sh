@@ -88,7 +88,7 @@ disk_info() {
 }
 
 root_label="root"
-if lsblk -ndo TRAN /dev/nvme0n1 >/dev/null 2>&1; then root_label="nvme"; fi
+if [ -b /dev/nvme0n1 ] || [ -d /sys/block/nvme0n1 ]; then root_label="nvme"; fi
 storage_parts=("${root_label} $(disk_info /)")
 
 bulk_dir=${ATLAS_MOTD_BULK:-/srv/bulk}
@@ -117,7 +117,13 @@ for spec in "${unit_specs[@]}"; do
   [ -n "$spec" ] || continue
   u=${spec%%:*}; n=${spec#*:}
   # Skip optional default units (like tailscaled) if not installed at all.
-  systemctl list-unit-files "$u" --no-legend 2>/dev/null | grep -q . || [ -f "/etc/systemd/system/$u" ] || [ -f "/lib/systemd/system/$u" ] || continue
+  # Check filesystem unit paths first to avoid spawning `systemctl list-unit-files` per unit.
+  [ -f "/etc/systemd/system/$u" ] \
+    || [ -f "/usr/lib/systemd/system/$u" ] \
+    || [ -f "/lib/systemd/system/$u" ] \
+    || [ -f "/run/systemd/system/$u" ] \
+    || systemctl list-unit-files "$u" --no-legend 2>/dev/null | grep -q . \
+    || continue
   units+=("$u"); names+=("$n")
 done
 
