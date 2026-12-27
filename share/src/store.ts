@@ -1,6 +1,6 @@
 // R2 access shared by the admin API, the public routes and the cron.
 
-import { type Manifest, MAX_DAYS, parseManifest, type Progress, progressKey, type ShareItem, shareKey } from "./manifest";
+import { type Manifest, MAX_DAYS, parseManifest, type Progress, progressKey, type Item, shareKey } from "./manifest";
 
 export interface Env {
   SHARES: R2Bucket;
@@ -23,7 +23,7 @@ const MANIFEST_CACHE_MAX = 128;
 
 export interface IndexedManifest {
   manifest: Manifest;
-  itemById: Map<string, ShareItem>;
+  itemById: Map<string, Item>;
 }
 
 interface CachedManifestEntry extends IndexedManifest {
@@ -43,7 +43,7 @@ function cacheFor(bucket: R2Bucket): Map<string, CachedManifestEntry> {
 
 export function cacheManifest(bucket: R2Bucket, id: string, manifest: Manifest): IndexedManifest {
   const map = cacheFor(bucket);
-  const itemById = new Map<string, ShareItem>();
+  const itemById = new Map<string, Item>();
   for (const it of manifest.items) itemById.set(it.id, it);
   map.delete(id);
   if (map.size >= MANIFEST_CACHE_MAX) {
