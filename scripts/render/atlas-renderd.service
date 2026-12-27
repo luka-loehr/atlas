@@ -1,0 +1,36 @@
+[Unit]
+Description=Atlas private GPU job queue
+After=docker.service tailscaled.service network-online.target
+Requires=docker.service
+Wants=network-online.target tailscaled.service
+RequiresMountsFor=/var/lib/atlas-render
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=atlas-render
+Group=atlas-jobs
+SupplementaryGroups=docker
+UMask=0002
+ExecStart=/usr/local/bin/atlas-renderd /etc/atlas-render/config.json
+ExecStopPost=/usr/local/libexec/atlas-render-release
+Restart=always
+RestartSec=5
+TimeoutStopSec=130
+MemoryMax=768M
+TasksMax=256
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+ReadWritePaths=/var/lib/atlas-render
+Environment=HOME=/var/lib/atlas-render
+Environment=DOCKER_CONFIG=/etc/atlas-render/docker
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Atlas GPU workloads
+
+[Slice]
+MemoryHigh=6G
+MemoryMax=8G
+MemorySwapMax=0
+CPUWeight=50
