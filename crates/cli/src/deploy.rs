@@ -86,14 +86,23 @@ fn systemctl(verb: &str, done: &str) {
     println!("{GREEN}{done}{RESET}");
 }
 
-/// Bring the checkout on the server to origin/main and run its installer,
-/// which builds both services and only then installs and restarts them.
+// A deployment is only allowed to fast-forward a clean checkout. Preserve
+// local edits, untracked work and any unpublished commits on the host.
+const INSTALL: &str = r#"set -eu
+cd "$HOME/atlas"
+[ "$(git symbolic-ref --short HEAD)" = main ] || { echo "Atlas checkout is not on main" >&2; exit 1; }
+changes=$(git status --porcelain)
+[ -z "$changes" ] || { echo "Atlas checkout has local changes" >&2; exit 1; }
+git fetch --quiet origin main
+wanted=$(git rev-parse --verify FETCH_HEAD)
+git merge-base --is-ancestor HEAD "$wanted" || { echo "Atlas checkout has local commits" >&2; exit 1; }
+git merge --ff-only --quiet "$wanted"
+scripts/atlas/install.sh"#;
+
 fn install() {
     ensure_up();
     println!("{DIM}building + installing atlas-server and atlas-ml on atlas ...{RESET}");
-    let script = "set -e; cd ~/atlas && git fetch --quiet origin && \
-         git reset --hard --quiet origin/main && scripts/atlas/install.sh";
-    if !run_inherit(Command::new("ssh").args(["--", ssh_host(), script])) {
+    if !run_inherit(Command::new("ssh").args(["--", ssh_host(), INSTALL])) {
         eprintln!("{RED}deploy failed{RESET}");
         exit(1);
     }

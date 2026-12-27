@@ -17,7 +17,15 @@ scripts/atlas/models.sh
 
 # cargo is not on the PATH of a non-interactive ssh session
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-cargo build --release -p atlas-server -p atlas-ml
+if command -v atlas-disk-guard >/dev/null; then atlas-disk-guard --require-free; fi
+cargo build --locked --release -p atlas-server -p atlas-ml
+
+# Starting ML during a GPU lease can interrupt a render. Leave both running
+# services and their binaries untouched until the scheduler returns the GPU.
+if sudo test -e /var/lib/atlas-render/ml.lease; then
+  echo "GPU leased to Atlas Render. Retry deployment after the queue drains." >&2
+  exit 1
+fi
 
 sudo install -m755 target/release/atlas-server target/release/atlas-ml /usr/local/bin/
 . scripts/lib/install-unit.sh
@@ -29,4 +37,5 @@ sudo systemctl restart atlas-postgres
 sudo systemctl restart atlas-server atlas-ml
 
 sleep 2
-systemctl is-active atlas-server atlas-ml
+systemctl is-active atlas-server
+systemctl is-active atlas-ml
