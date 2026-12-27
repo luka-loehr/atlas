@@ -61,9 +61,11 @@ struct MacDriveSearch: View {
     private func search() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let fresh = await results.load { try await client.search(trimmed) }
-        guard fresh, let listing = results.value else { return }
-        table.setListing(listing)
+        let fresh = await results.loadTable(foldersFirst: false, sort: table.sort) {
+            try await client.search(trimmed)
+        }
+        guard let fresh else { return }
+        table.install(fresh)
         selection = Set(table.selected(selection).map(\.id))
     }
 }

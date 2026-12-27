@@ -143,9 +143,11 @@ private struct MacDriveFolder: View {
     }
 
     private func load() async {
-        let fresh = await directory.load { try await client.list(folder: folder) }
-        guard fresh, let listing = directory.value else { return }
-        table.setListing(listing)
+        let fresh = await directory.loadTable(foldersFirst: true, sort: table.sort) {
+            try await client.list(folder: folder)
+        }
+        guard let fresh else { return }
+        table.install(fresh)
         selection = Set(table.selected(selection).map(\.id))
     }
 

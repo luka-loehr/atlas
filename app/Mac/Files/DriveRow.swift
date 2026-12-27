@@ -50,7 +50,7 @@ struct DriveRow: Identifiable, Hashable {
 
 /// Keep the prepared rows until the listing or sort order actually changes.
 /// A selection, toolbar update or context menu must not re-sort the directory.
-struct DriveTableData {
+struct DriveTableData: Sendable {
     let foldersFirst: Bool
     var sort = [KeyPathComparator(\DriveRow.name, comparator: .localizedStandard)] {
         didSet { if sort != oldValue { prepare() } }
@@ -64,6 +64,11 @@ struct DriveTableData {
     mutating func setListing(_ listing: DriveListing) {
         self.listing = listing
         prepare()
+    }
+
+    /// If the sort changed during a refresh, keep the user's latest choice.
+    mutating func install(_ fresh: Self) {
+        if fresh.sort == sort { self = fresh } else { setListing(fresh.listing) }
     }
 
     private mutating func prepare() {
@@ -89,5 +94,26 @@ struct DriveTableData {
     /// separate, single-folder confirmation. Never trash part of a selection.
     static func canDelete(_ selection: [DriveRow]) -> Bool {
         selection.count == 1 || (!selection.isEmpty && selection.allSatisfy { !$0.isFolder })
+    }
+}
+
+extension DriveLoad where Value == DriveListing {
+    /// Initial sorting can take several frames for a large folder. Prepare
+    /// the rows off the main actor before publishing the response.
+    func loadTable(foldersFirst: Bool, sort: [KeyPathComparator<DriveRow>],
+                   _ fetch: () async throws -> DriveListing) async -> DriveTableData? {
+        var table: DriveTableData?
+        let published = await load {
+            let listing = try await fetch()
+            try Task.checkCancellation()
+            table = await Task.detached(priority: .userInitiated) {
+                var data = DriveTableData(foldersFirst: foldersFirst)
+                data.sort = sort
+                data.setListing(listing)
+                return data
+            }.value
+            return listing
+        }
+        return published ? table : nil
     }
 }

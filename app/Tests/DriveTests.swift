@@ -51,13 +51,17 @@ private enum FixtureError: Error { case offline }
     precondition(source.value == nil && !source.loading && !source.failed)
 }
 
-private func checkTable() throws {
+@MainActor private func checkTable() async throws {
     // Search omits folder totals and the breadcrumb array.
     let response = Data(#"{"folders":[{"id":1,"name":"Z"}],"files":[{"id":1,"name":"File 10","size":10,"hash":"a"},{"id":2,"name":"File 2","size":20,"hash":"b"}]}"#.utf8)
     let listing = try JSONDecoder().decode(DriveListing.self, from: response)
     precondition(listing.path.isEmpty && listing.folders[0].items == 0)
     var table = DriveTableData(foldersFirst: true)
-    table.setListing(listing)
+    let source = DriveLoad<DriveListing>()
+    guard let prepared = await source.loadTable(foldersFirst: true, sort: table.sort, { listing }) else {
+        preconditionFailure("Missing prepared rows")
+    }
+    table.install(prepared)
     precondition(table.rows.map(\.id) == ["d1", "f2", "f1"])
     precondition(table.selected(["f1", "f2"]).map(\.id) == ["f2", "f1"])
     precondition(DriveTableData.canDelete(table.selected(["d1"])))
@@ -65,6 +69,7 @@ private func checkTable() throws {
     precondition(!DriveTableData.canDelete(table.selected(["d1", "f1"])))
     precondition(!DriveTableData.canDelete(table.selected([])))
     table.sort = [KeyPathComparator(\DriveRow.size, order: .forward)]
+    table.install(prepared) // late response prepared under the earlier ordering
     precondition(table.rows.map(\.id) == ["d1", "f1", "f2"])
     var results = DriveTableData(foldersFirst: false)
     results.setListing(listing)
@@ -100,6 +105,6 @@ private func checkExports() throws {
 }
 
 await checkLoading()
-try checkTable()
+try await checkTable()
 try checkExports()
 print("Files tests passed")
