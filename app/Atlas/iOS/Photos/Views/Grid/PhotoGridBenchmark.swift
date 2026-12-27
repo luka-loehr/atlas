@@ -55,7 +55,8 @@ final class PhotoGridBenchmark: NSObject {
                     if demo == "open-twice" {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
                             let t1 = CACurrentMediaTime()
-                            grid.open(grid.assets[grid.assets.count - 40])
+                            guard !grid.assets.isEmpty else { return }
+                            grid.open(grid.assets[max(0, grid.assets.count - 40)])
                             DispatchQueue.main.async {
                                 print(String(format: "ATLAS_BENCH open again: first runloop turn after %.1f ms", (CACurrentMediaTime() - t1) * 1000))
                             }

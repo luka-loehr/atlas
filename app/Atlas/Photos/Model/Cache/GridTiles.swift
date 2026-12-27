@@ -148,7 +148,10 @@ final class GridTiles: @unchecked Sendable {
             let image = self.decodeSharp(id)
             if let image { self.ram.setObject(CGImageBox(image), forKey: id as NSString, cost: image.bytesPerRow * image.height) }
             guard !op.isCancelled else { return }
-            DispatchQueue.main.async { MainActor.assumeIsolated { done(image) } }
+            DispatchQueue.main.async { [op] in
+                guard !op.isCancelled else { return }
+                MainActor.assumeIsolated { done(image) }
+            }
         }
         op.queuePriority = priority
         queue.addOperation(op)

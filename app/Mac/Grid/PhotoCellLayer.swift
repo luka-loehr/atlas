@@ -124,7 +124,7 @@ final class PhotoCellLayer: CALayer {
         let mini = tiles.mini(id)
         if !same || mini != nil { imageLayer.contents = mini }
         let blank = mini == nil && !same
-        if big {
+        if big || DemoStore.isDemoID(id) {
             loadThumbnail(id, pixels: pixels, fade: blank)
             return
         }
