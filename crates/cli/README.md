@@ -42,10 +42,10 @@ atlas files du files/projects --depth 2 --top 10 --json
 ```
 
 A recursive listing matches the literal key prefix. End the prefix with
-`/` to list only that directory. Use `-r --all` for one complete result, or
-page through large inventories with `-r --limit N` (1–1000). When
+`/` to list only that directory. Use `--all` for one complete result, or
+page through large inventories with `--limit N` (1–1000). When
 `is_truncated` is true, pass the previous `next_cursor` verbatim with
-`--cursor "$cursor"` and the same prefix. A listing can change between
+`--cursor "$cursor"` and the same prefix and recursion mode. A listing can change between
 requests if another client writes to the bucket.
 
 `du` always scans the whole directory a page at a time. JSON includes

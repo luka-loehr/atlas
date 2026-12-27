@@ -41,7 +41,12 @@ async fn list_page(
     ensure!(
         page.bucket == bucket
             && page.prefix == prefix
-            && (!recursive || page.common_prefixes.is_empty()),
+            && page.delimiter.as_deref() == (!recursive).then_some("/")
+            && (!recursive || page.common_prefixes.is_empty())
+            && page
+                .common_prefixes
+                .iter()
+                .all(|p| p.starts_with(prefix) && p.ends_with('/')),
         "server returned a different listing scope for s3://{bucket}/{prefix}"
     );
     for obj in &page.objects {
@@ -63,26 +68,27 @@ async fn scan(
     client: &AtlasClient,
     bucket: &str,
     prefix: &str,
+    recursive: bool,
     mut cursor: Option<String>,
-    mut visit: impl FnMut(ObjectInfo) -> Result<()>,
+    mut visit: impl FnMut(ListObjectsResponse) -> Result<()>,
 ) -> Result<()> {
     let mut seen: HashSet<_> = cursor.iter().cloned().collect();
     loop {
-        let page = list_page(client, bucket, prefix, true, 1000, cursor.as_deref()).await?;
-        for object in page.objects {
-            visit(object)?;
-        }
+        let mut page =
+            list_page(client, bucket, prefix, recursive, 1000, cursor.as_deref()).await?;
         if !page.is_truncated {
-            return Ok(());
+            return visit(page);
         }
         let next = page
             .next_cursor
+            .take()
             .filter(|s| !s.is_empty())
             .context("incomplete listing: server omitted the next cursor")?;
         ensure!(
             seen.insert(next.clone()),
             "incomplete listing: server repeated a cursor"
         );
+        visit(page)?;
         cursor = Some(next);
     }
 }
@@ -97,9 +103,10 @@ pub(super) async fn list_directory(
         client,
         bucket,
         &normalize_prefix_dir(directory),
+        true,
         None,
-        |obj| {
-            objects.push(obj);
+        |page| {
+            objects.extend(page.objects);
             Ok(())
         },
     )
@@ -122,16 +129,25 @@ pub(super) async fn cmd_ls(
     let remote = RemotePath::parse(&target)?;
     let res = if all {
         let mut objects = Vec::new();
-        scan(client, &remote.bucket, &remote.key, cursor, |obj| {
-            objects.push(obj);
-            Ok(())
-        })
+        let mut common_prefixes = Vec::new();
+        scan(
+            client,
+            &remote.bucket,
+            &remote.key,
+            recursive,
+            cursor,
+            |page| {
+                common_prefixes.extend(page.common_prefixes);
+                objects.extend(page.objects);
+                Ok(())
+            },
+        )
         .await?;
         ListObjectsResponse {
             bucket: remote.bucket,
             prefix: remote.key,
-            delimiter: None,
-            common_prefixes: Vec::new(),
+            delimiter: (!recursive).then(|| "/".to_owned()),
+            common_prefixes,
             objects,
             is_truncated: false,
             next_cursor: None,
@@ -169,7 +185,7 @@ pub(super) async fn cmd_ls(
         );
     }
     if res.is_truncated {
-        println!("{DIM}(truncated, use -r --all to list every object){RESET}");
+        println!("{DIM}(truncated, use --all to fetch every page){RESET}");
     }
     Ok(())
 }
@@ -237,20 +253,22 @@ pub(super) async fn cmd_du(
     let mut total = Usage::default();
     let mut by_prefix = BTreeMap::<String, Usage>::new();
     let mut largest = BinaryHeap::new();
-    scan(client, &remote.bucket, &prefix, None, |obj| {
-        total.add(&obj)?;
-        if depth > 0 {
-            let group = group_prefix(&obj.key, &prefix, depth);
-            by_prefix.entry(group.to_owned()).or_default().add(&obj)?;
-        }
-        if top > 0 {
-            largest.push(Largest {
-                bytes: Reverse(obj.size as u64),
-                key: obj.key,
-                updated_at: obj.updated_at,
-            });
-            if largest.len() > top as usize {
-                largest.pop();
+    scan(client, &remote.bucket, &prefix, true, None, |page| {
+        for obj in page.objects {
+            total.add(&obj)?;
+            if depth > 0 {
+                let group = group_prefix(&obj.key, &prefix, depth);
+                by_prefix.entry(group.to_owned()).or_default().add(&obj)?;
+            }
+            if top > 0 {
+                largest.push(Largest {
+                    bytes: Reverse(obj.size as u64),
+                    key: obj.key,
+                    updated_at: obj.updated_at,
+                });
+                if largest.len() > top as usize {
+                    largest.pop();
+                }
             }
         }
         Ok(())

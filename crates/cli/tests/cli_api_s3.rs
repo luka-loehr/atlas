@@ -318,6 +318,8 @@ async fn h_objects_ls(
         .unwrap_or(1000)
         .min(db.page_size.unwrap_or(1000));
 
+    let mut is_truncated = false;
+    let mut last_visible = None;
     for ((b, k), obj) in &db.objects {
         if b != &name || cursor.is_some_and(|c| k <= c) {
             continue;
@@ -330,15 +332,23 @@ async fn h_objects_ls(
         {
             continue;
         }
-        if let Some(ref delim) = delimiter {
+        let group = delimiter.as_ref().and_then(|d| {
             let rest = &k[prefix.len()..];
-            if let Some(idx) = rest.find(delim.as_str()) {
-                let cp = format!("{}{}", prefix, &rest[..=idx]);
-                if !common_prefixes.contains(&cp) {
-                    common_prefixes.push(cp);
-                }
-                continue;
-            }
+            rest.find(d.as_str())
+                .map(|i| format!("{}{}", prefix, &rest[..=i]))
+        });
+        let visible = group.as_ref().unwrap_or(k);
+        if cursor.is_some_and(|c| visible <= c) || last_visible.as_ref() == Some(visible) {
+            continue;
+        }
+        if objects.len() + common_prefixes.len() == limit {
+            is_truncated = true;
+            break;
+        }
+        last_visible = Some(visible.clone());
+        if let Some(group) = group {
+            common_prefixes.push(group);
+            continue;
         }
         objects.push(ObjectInfo {
             bucket: b.clone(),
@@ -356,14 +366,12 @@ async fn h_objects_ls(
         });
     }
 
-    let is_truncated = objects.len() > limit;
-    objects.truncate(limit);
     let next_cursor = if db.omit_cursor || !is_truncated {
         None
     } else if db.repeat_cursor && cursor.is_some() {
         cursor.cloned()
     } else {
-        objects.last().map(|o| o.key.clone())
+        last_visible
     };
     axum::Json(ListObjectsResponse {
         bucket: name,
@@ -1763,6 +1771,19 @@ async fn files_paginated_inventory_and_usage_cover_exact_directory() {
     assert_eq!(rest["objects"][0]["key"], "out/a/2");
     assert_eq!(rest["is_truncated"], false);
     assert_eq!(rest["next_cursor"], Value::Null);
+
+    let folded = atlas_json(&["files", "ls", "files/out/", "--json"], &env);
+    assert_eq!(folded["next_cursor"], "out/a/");
+    let after = atlas_json(
+        &["files", "ls", "files/out/", "--cursor", "out/a/", "--json"],
+        &env,
+    );
+    assert_eq!(after["common_prefixes"], json!(["out/b/"]));
+    let full = atlas_json(&["files", "ls", "files/out/", "--all", "--json"], &env);
+    assert_eq!(full["objects"].as_array().unwrap().len(), 1);
+    assert_eq!(full["common_prefixes"], json!(["out/a/", "out/b/"]));
+    assert_eq!(full["delimiter"], "/");
+    assert_eq!(full["is_truncated"], false);
     let report = atlas_json(&["s3", "du", "files/out", "--top", "2", "--json"], &env);
     assert_eq!(report["total"]["objects"], 5);
     assert_eq!(report["total"]["bytes"], 9);

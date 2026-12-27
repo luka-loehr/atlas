@@ -45,11 +45,11 @@ enum FilesCmd {
         /// Maximum entries on a single page
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
         limit: Option<u32>,
-        /// Fetch every page of a recursive listing
-        #[arg(long, requires_all = ["target", "recursive"], conflicts_with = "limit")]
+        /// Fetch every page of the listing
+        #[arg(long, requires = "target", conflicts_with = "limit")]
         all: bool,
-        /// Resume after the next_cursor of a recursive JSON listing
-        #[arg(long, requires_all = ["target", "recursive"])]
+        /// Resume after the next_cursor of a JSON listing
+        #[arg(long, requires = "target")]
         cursor: Option<String>,
         /// Print raw JSON
         #[arg(long)]
