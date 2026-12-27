@@ -1701,6 +1701,37 @@ async fn tailnet_proxy_keeps_other_origins_on_their_normal_route() {
         .await
         .unwrap();
     assert_eq!(out.stdout, b"ambient");
+    let home = temp_test_dir("tailnet-proxy");
+    let dir = home.join(".config/atlas");
+    std::fs::create_dir_all(&dir).unwrap();
+    let setting = dir.join("env");
+    std::fs::write(&setting, format!("ATLAS_TAILSCALE_PROXY={tailscale}\n")).unwrap();
+    let configured = || {
+        let mut cmd = request("http://fixture.example.ts.net");
+        cmd.env("HOME", &home).env_remove("ATLAS_TAILSCALE_PROXY");
+        cmd
+    };
+    assert_eq!(configured().output().await.unwrap().stdout, b"tailscale");
+    for flag in ["off", ""] {
+        let out = configured()
+            .env("ATLAS_TAILSCALE_PROXY", flag)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, b"ambient");
+    }
+    let out = request(&origin)
+        .env("HOME", &home)
+        .env_remove("ATLAS_TAILSCALE_PROXY")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"ambient");
+    std::fs::write(&setting, "ATLAS_TAILSCALE_PROXY=socks5h://127.0.0.1:0\n").unwrap();
+    let out = configured().output().await.unwrap();
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("ATLAS_TAILSCALE_PROXY"));
+    std::fs::remove_dir_all(&home).unwrap();
     let out = request("http://fixture.example.ts.net")
         .env("ATLAS_TAILSCALE_PROXY", "file:///tmp/invalid")
         .output()

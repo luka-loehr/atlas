@@ -12,8 +12,11 @@ permissions) or pass `ATLAS_URL` + `ATLAS_API_KEY` (`ATLK…:atls_…` or
 `ATLAS_ACCESS_KEY_ID` + `ATLAS_SECRET_ACCESS_KEY` or `ATLAS_TOKEN`).
 
 The API and S3 client uses the system proxy settings by default. For userspace
-Tailscale, set `ATLAS_TAILSCALE_PROXY=http://127.0.0.1:1055` to your own HTTP
-proxy. This applies only to tailnet IP addresses and `.ts.net` hosts. An explicit
+Tailscale, set `ATLAS_TAILSCALE_PROXY` to your configured HTTP, HTTPS, SOCKS5
+or SOCKS5H proxy. For example, add `ATLAS_TAILSCALE_PROXY=socks5h://127.0.0.1:1055`
+to `~/.config/atlas/env` if Tailscale runs that SOCKS listener. Environment
+variables override the file, and `ATLAS_TAILSCALE_PROXY=off` disables the
+setting. This applies only to tailnet IP addresses and `.ts.net` hosts. An explicit
 `ATLAS_PROXY` URL takes precedence for all API and S3 requests. Use
 `ATLAS_PROXY=direct` to disable proxying.
 

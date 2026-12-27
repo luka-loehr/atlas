@@ -732,7 +732,7 @@ pub fn is_tailnet_host(raw_host: &str) -> bool {
 /// A userspace proxy must be configured explicitly. A listening local port
 /// alone does not establish that the service belongs to the tailnet client.
 fn userspace_tailscale_proxy() -> Result<Option<Url>> {
-    let Ok(raw) = env::var("ATLAS_TAILSCALE_PROXY") else {
+    let Some(raw) = crate::config::tailscale_proxy() else {
         return Ok(None);
     };
     let value = raw.trim();
@@ -748,8 +748,8 @@ fn userspace_tailscale_proxy() -> Result<Option<Url>> {
         Url::parse(&format!("http://{value}"))
     }
     .context("invalid ATLAS_TAILSCALE_PROXY URL")?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
-        bail!("ATLAS_TAILSCALE_PROXY requires an HTTP or HTTPS proxy");
+    if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") || url.host().is_none() {
+        bail!("ATLAS_TAILSCALE_PROXY requires an HTTP, HTTPS, SOCKS5 or SOCKS5H proxy");
     }
     Ok(Some(url))
 }
