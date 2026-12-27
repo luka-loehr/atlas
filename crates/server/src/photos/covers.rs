@@ -45,7 +45,7 @@ const MIN_SCORE: f32 = 0.0;
 /// Covers are worked out at most this often.
 const FRESH: Duration = Duration::from_secs(6 * 3600);
 
-/// The covers last worked out, and when, served lock-free to readers and
+/// The covers last worked out, and when, served through a short read lock and
 /// refreshed in the background (stale-while-revalidate) once `FRESH` elapses.
 struct CoverCache {
     slot: RwLock<Option<(Instant, Arc<Value>)>>,

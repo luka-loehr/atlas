@@ -693,4 +693,75 @@ mod tests {
             );
         }
     }
+    #[tokio::test]
+    async fn batches_keep_candidate_order_and_match_individual_scores() {
+        // Use a populated in-memory index and exercise the real async API.
+        // An unconfigured pool makes any unexpected database access fail.
+        let pool = Pool::builder(deadpool_postgres::Manager::new(
+            tokio_postgres::Config::new(),
+            tokio_postgres::NoTls,
+        ))
+        .max_size(1)
+        .build()
+        .unwrap();
+
+        for (stills, clips) in [
+            (0usize, 0usize),
+            (49, 49),
+            (49, 50),
+            (50, 49),
+            (50, 50),
+            (0, 100),
+            (150, 0),
+            (500, 300),
+        ] {
+            let mut matrix = Matrix::default();
+            for i in 0..stills + clips {
+                let key = format!("item-{i}");
+                matrix.ids.push(key.clone());
+                matrix.rows.insert(key, i);
+                matrix.video.push(i >= stills);
+                let mut row = vec![0.0f32; DIM];
+                for (j, value) in row.iter_mut().take(16).enumerate() {
+                    *value = (((i + 9) * (j + 3)) % 17) as f32;
+                }
+                normalize(&mut row);
+                matrix.data.extend_from_slice(&row);
+            }
+            let index = Arc::new(VectorIndex {
+                matrix: RwLock::new(matrix),
+                stale: AtomicBool::new(false),
+            });
+            let ids: Arc<[String]> = [
+                "item-1", "unknown", "item-1", "item-50", "item-300", "item-0",
+            ]
+            .map(String::from)
+            .into();
+            for n in [0, 1, 3] {
+                let qs = (0..n)
+                    .map(|q| {
+                        let mut still = vec![0f32; DIM];
+                        still[q] = 1.0;
+                        let mut clip = vec![0f32; DIM];
+                        clip[q + 4] = 1.0;
+                        Arc::new(Questions { still, clip })
+                    })
+                    .collect::<Vec<_>>();
+                let batch = index
+                    .scores_batch(&pool, qs.clone(), ids.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(batch.len(), n);
+                for (q, result) in qs.into_iter().zip(batch) {
+                    let expected = index.scores(&pool, q, ids.to_vec()).await.unwrap();
+                    assert_eq!(
+                        result,
+                        ids.iter()
+                            .map(|id| expected.get(id).copied())
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
 }
