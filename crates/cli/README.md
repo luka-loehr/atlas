@@ -30,6 +30,9 @@ permissions) or pass `ATLAS_URL` + `ATLAS_API_KEY` (`ATLK…:atls_…` or
 
 ## Render queue
 
+See the [render service guide](../../scripts/render/README.md) for host setup,
+runtime options, queue limits and the HTTP API.
+
 `atlas render` uses a dedicated render token. Configure `ATLAS_RENDER_URL` and
 `ATLAS_RENDER_TOKEN` in the environment or save a private
 `~/.config/atlas/render.json` with mode `0600`. Use the server's tailnet address
@@ -78,6 +81,74 @@ sent unchanged, including any secrets they contain. Review them separately.
   a failed or cancelled job.
 - Use `atlas render submit --help` for scene, encoding, parallelism and
   checkpoint options. Omitting `--workers` lets the server select a worker count.
+
+## Phone automation
+
+See the [phone service guide](../../scripts/phone/README.md) for host setup,
+USB authorization and device access settings.
+
+`atlas phone` controls authorized Android devices over Tailscale. Each client
+has its own device list and a dedicated token. Set `ATLAS_PHONE_URL` and
+`ATLAS_PHONE_TOKEN` through the environment or save
+`~/.config/atlas/phone.json` with mode `0600`.
+
+```json
+{
+  "url": "http://atlas.your-tailnet.ts.net:8792",
+  "token": "<phone token>"
+}
+```
+
+The same userspace Tailscale options as [render](#render-queue) apply. Set
+`proxy` or `ATLAS_PHONE_PROXY` for SOCKS5, or set both `tailscale_bin` and
+`tailscale_socket` for a numeric tailnet IPv4 endpoint. Keep phone credentials
+separate from render and photo credentials.
+
+Use `list` to find a configured device name. Inspect `status` for connectivity,
+permitted packages and remaining lease time. Acquire a lease before any action
+or capture. Repeat `lease` to renew it. A lease lasts 120 seconds by default,
+with a range of 1–900 seconds. Release it after the last operation completes.
+
+```sh
+atlas phone list
+atlas phone status demo
+atlas phone lease demo --seconds 120
+atlas phone screen demo --out screen.png
+atlas phone ui demo --out view.xml
+atlas phone release demo
+```
+
+Commands return JSON. Use `--json` for compact output. Captures are saved as
+new private files and the CLI prints their path, size and local SHA-256.
+Screenshots, UI hierarchies and recordings can contain sensitive information.
+
+| Command after `atlas phone` | Behavior |
+| --- | --- |
+| `tap NAME X Y` | Tap at screen coordinates |
+| `swipe NAME X Y X2 Y2 [--duration-ms N]` | Swipe over 1–10,000 ms, default 300 |
+| `key NAME KEY` | Send a supported key. Use `paste` for the device clipboard or `key --help` for the list |
+| `text NAME` | Read one line from stdin. Use 1–256 ASCII letters, digits, spaces or `.,_@:+-/=` |
+| `wake NAME`, `sleep NAME` | Change the display power state |
+| `rotate NAME DEGREES`, `reset-rotation NAME` | Lock to 0, 90, 180 or 270 degrees, or release rotation |
+| `launch NAME PACKAGE`, `stop NAME PACKAGE` | Start or stop an allowed application |
+| `open NAME PACKAGE URL` | Open a simple HTTPS link in an allowed application |
+| `record NAME --out clip.mp4 [--seconds N] [--bitrate-mbps N]` | Record 1–90 seconds at 1–16 Mbps. Defaults are 10 seconds and 8 Mbps |
+| `upload NAME FILE [--name DEST]` | Stream an MP4, PNG, JPEG or WebP file up to 512 MiB. The result includes a media URI |
+| `share NAME PACKAGE URI` | Open an allowed app's share composer using the upload URI. Sending remains a separate action |
+
+For `open`, use an HTTPS URL up to 2048 characters with a DNS hostname.
+The service allows simple paths and query strings. Omit ports, fragments,
+percent escapes and ampersands. Keep sensitive data out of link arguments.
+
+Use a destination filename with a stem of 1–96 ASCII letters, digits, underscores
+or hyphens and an extension of `.mp4`, `.png`, `.jpg`, `.jpeg` or `.webp`.
+The service checks the file header. Pass the `uri` field from the upload
+response to `share` on the same device.
+
+Keep at least two seconds more on the lease than the requested recording
+length. A recording can run while the lease holder performs other actions.
+A device reconnect invalidates the lease. Check status and acquire a fresh
+lease before continuing.
 
 ## Homelab Server & Build Control
 

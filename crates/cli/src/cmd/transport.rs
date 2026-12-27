@@ -26,6 +26,7 @@ struct Config {
 
 pub(super) enum Service {
     Render,
+    Phone,
 }
 
 pub(super) struct Transport {
@@ -38,6 +39,7 @@ impl Transport {
     pub async fn connect(service: Service) -> Result<Self> {
         let (name, route) = match service {
             Service::Render => ("render", "render"),
+            Service::Phone => ("phone", "phones"),
         };
         let prefix = format!("ATLAS_{}", name.to_ascii_uppercase());
         let path = PathBuf::from(env::var_os("HOME").context("HOME is unset")?)

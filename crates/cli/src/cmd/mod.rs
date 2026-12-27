@@ -7,6 +7,7 @@ mod download;
 pub mod files;
 pub mod iam;
 pub mod openapi;
+pub mod phone;
 pub mod photos;
 pub mod render;
 mod transport;
