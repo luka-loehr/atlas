@@ -15,6 +15,9 @@ Atlas Files can show which folders use the most space, preview a sync and verify
 - **Rendering** avoids loading artifact lists for queue snapshots and checks disk space before downloads. A renewable lease distinguishes planned ML pauses from service failures.
 - **Phone automation** validates staged settings before applying them and checks available space for media with a known size.
 - **Sharing** checks stored sizes before resuming uploads and builds valid ZIP archives when only some items carry checksums.
+- **Networking** lets Files and S3 clients save an explicit Tailscale proxy in `~/.config/atlas/env` and use HTTP, HTTPS, SOCKS5 or SOCKS5H.
+- **Backups** compare restored tables with counts from the exact database snapshot. Bulk backups enforce one pruning limit per run and check removal totals before deleting retired mirrors.
+- **Apple apps** include grid cache files in storage totals and reject invalid demo folder moves before changing the selection.
 - **Operations** reports storage pools separately, checks all four service states, and validates proxy settings before switching configurations. The OpenAPI schema now declares required path parameters.
 
 ## Follow-up to 0.9.0 - 2026-12-27
