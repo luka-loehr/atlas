@@ -2,6 +2,12 @@
 
 All notable changes to Atlas are documented in this file.
 
+## [Unreleased]
+
+### Sharing
+- Persist daily admin request and upload counters across server restarts. Bound upload retries, progress updates, browser polling and storage listings. These limits cover Atlas operations only.
+- **Rollout pending.** The installer restarts PostgreSQL, the server and ML. Schedule a maintenance window or verify a replacement listener can take traffic before draining the old one. The first upgrade cannot recover prior in-memory usage. Plan the cutover at a UTC day boundary and verify that all three counters persist across a subsequent same-day restart.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

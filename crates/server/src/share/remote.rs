@@ -384,6 +384,38 @@ mod tests {
     }
 
     #[test]
+    fn budget_survives_process_restart() {
+        const CHILD: &str = "ATLAS_TEST_SHARE_BUDGET_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let root = Path::new(".");
+            reserve(root, 42, OpKind::ClassB, 0).unwrap();
+            reserve(root, 42, OpKind::ClassA, 1).unwrap();
+            assert!(reserve(root, 42, OpKind::ClassA, 1).is_err());
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(super::super::new_id().unwrap());
+        fs::create_dir(&dir).unwrap();
+        reserve(&dir, 42, OpKind::ClassA, MAX_UPLOAD_BYTES_PER_DAY - 1).unwrap();
+        reserve(&dir, 42, OpKind::ClassB, 0).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "share::remote::tests::budget_survives_process_restart",
+            ])
+            .current_dir(&dir)
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let data = fs::read(dir.join(".share-budget.json")).unwrap();
+        let saved: DailyBudget = serde_json::from_slice(&data).unwrap();
+        assert_eq!((saved.day, saved.class_a, saved.class_b), (42, 2, 2));
+        assert_eq!(saved.upload_bytes, MAX_UPLOAD_BYTES_PER_DAY);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn reservations_survive_reopen_and_competing_writers() {
         let dir = std::env::temp_dir().join(super::super::new_id().unwrap());
         fs::create_dir(&dir).unwrap();
