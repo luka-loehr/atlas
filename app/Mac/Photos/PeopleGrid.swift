@@ -37,7 +37,6 @@ struct PeopleGrid: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = true
-        context.coordinator.grid = grid
         update(context.coordinator, grid)
         return scroll
     }
@@ -51,8 +50,7 @@ struct PeopleGrid: NSViewRepresentable {
         c.host = self
         grid.menuFor = { [weak c] i in c?.menu(for: i) }
         let sections = [humans, pets].filter { !$0.isEmpty }
-        let changed = sections.map { $0.map(\.id) } != c.sections.map { $0.map(\.id) }
-            || sections.flatMap { $0 }.map(\.name) != c.sections.flatMap { $0 }.map(\.name)
+        let changed = sections != c.sections
         c.hasPets = !pets.isEmpty
         if changed {
             c.sections = sections
@@ -69,7 +67,6 @@ struct PeopleGrid: NSViewRepresentable {
         var host: PeopleGrid!
         var sections: [[Person]] = []
         var hasPets = false
-        weak var grid: NSCollectionView?
 
         func numberOfSections(in collectionView: NSCollectionView) -> Int { sections.count }
 
@@ -79,7 +76,7 @@ struct PeopleGrid: NSViewRepresentable {
 
         func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
             let item = collectionView.makeItem(withIdentifier: PersonItem.id, for: indexPath) as! PersonItem
-            item.show(sections[indexPath.section][indexPath.item], library: host.library, side: host.size)
+            item.show(sections[indexPath.section][indexPath.item], library: host.library)
             return item
         }
 
@@ -103,8 +100,8 @@ struct PeopleGrid: NSViewRepresentable {
         func menu(for indexPath: IndexPath) -> NSMenu? {
             let person = sections[indexPath.section][indexPath.item]
             let menu = NSMenu()
-            menu.addItem(ClosureMenuItem("Rename…") { [weak self] in self?.host.onRename(person) })
-            menu.addItem(ClosureMenuItem("Hide") { [weak self] in self?.host.onHide(person) })
+            menu.addItem(BlockMenuItem("Rename…") { [weak self] in self?.host.onRename(person) })
+            menu.addItem(BlockMenuItem("Hide") { [weak self] in self?.host.onHide(person) })
             return menu
         }
     }
@@ -121,22 +118,6 @@ final class PeopleCollectionView: NSCollectionView {
     }
 }
 
-/// A menu item that runs a closure.
-final class ClosureMenuItem: NSMenuItem {
-    private let run: () -> Void
-
-    init(_ title: String, _ run: @escaping () -> Void) {
-        self.run = run
-        super.init(title: title, action: #selector(fire), keyEquivalent: "")
-        target = self
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError() }
-
-    @objc private func fire() { run() }
-}
-
 /// One face: a round image layer, the name and the number of photos, all
 /// layers of one view (text fields as subviews cost a redraw and new
 /// tracking areas each time an item scrolled into view).
@@ -148,7 +129,7 @@ final class PersonItem: NSCollectionViewItem {
 
     override func loadView() { view = PersonCellView() }
 
-    func show(_ person: Person, library: Library, side: CGFloat) {
+    func show(_ person: Person, library: Library) {
         cell.set(name: person.displayName, named: person.name != nil, count: person.photos.formatted())
         view.setAccessibilityLabel(person.displayName)
         view.setAccessibilityValue("\(person.photos) photos")
