@@ -145,6 +145,6 @@ this box is a 16 G tmpfs and filling it would have consumed RAM, not disk.
 
 ## Related tools
 
-[`cargo-dev-profile.sh`](../cargo-dev-profile.sh) reduces debug build size.
+The [workspace profiles](../../Cargo.toml) reduce debug build size.
 [Bulk backup](../bulk-backup/) mirrors data onto a separate device.
 Run the guard tests with `python3 -m unittest discover -s scripts/disk-guard`.

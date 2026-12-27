@@ -82,19 +82,22 @@ S3 Clients (awscli, rclone)    ──┘                   ├── Postgres 17
 
 ```bash
 # Authenticate against your Atlas server
-atlas auth login --url http://atlas.your-tailnet.ts.net:8787
+atlas auth login --url http://atlas.your-tailnet.ts.net:8787 --key-stdin < /path/to/private-key-file
 
 # Manage buckets and files (auto-multipart for large files)
 atlas buckets ls
 atlas files put ./invoice.pdf files/2026/invoice.pdf
-atlas files ls files/2026/
-atlas files presign files/2026/invoice.pdf --expires 1h
+atlas files ls files/2026/ --all
+atlas files du files/2026 --depth 2 --top 10
+atlas files sync ./export s3://files/2026/export --dry-run --json
+atlas files sync ./export s3://files/2026/export --verify --json
+atlas files presign files/2026/invoice.pdf --expires 3600
 
 # Semantic photo search from the terminal
 atlas photos search "sunset at the beach" --limit 10
 
 # Issue a scoped S3/API key for a service or bot
-atlas keys create --name "backup-bot" --buckets "shared" --scopes "read,write"
+atlas keys create backup-bot --buckets files --scopes read,write
 ```
 
 ### 3. Apple App (iPhone, iPad, Mac)

@@ -1,6 +1,6 @@
 # Overview
 
-> **Status: v0.7.0 / v0.8.0 (in development on `main`, last tagged `v0.8.0`), beta.**
+> **Atlas 0.10.0, beta**
 > This is a self-hosted homelab platform, published as-is. Everything in the
 > repo runs daily on dedicated hardware, and interfaces may evolve between
 > releases.
@@ -11,8 +11,10 @@
 |---|---|
 | [`crates/server/`](../crates/server/) | `atlas-server`: the whole backend in one process. HTTP API on `:8787` (photos, drive, S3 `/s3`, IAM, OpenAPI 3.1, video transcripts, VLM captions, life & relationship graph, grounded `/v1/photos/ask`, system) and ingest workers (thumbnails, metadata, geocoding, drive text, video renditions) |
 | [`crates/ml/`](../crates/ml/) | `atlas-ml`: the local GPU model worker. Semantic embeddings through llama.cpp (`WeMM-Embedding-2B`); faces, animals and text on ONNX Runtime (CUDA), grouped into people and pets; paired with local CUDA video ASR (NVIDIA Parakeet TDT 0.6B v3) and VLM scene/document captioning (Qwen3-VL-4B-Instruct) |
+| [`crates/render/`](../scripts/render/README.md) | Optional GPU queue with isolated workers, durable manifests, artifact verification and automatic ML pause and resume |
+| [`crates/phone/`](../scripts/phone/README.md) | Optional USB Android automation with named devices, scoped clients and exclusive leases |
 | [`crates/common/`](../crates/common/) | Shared wire types and models (`AssetTranscript`, `AssetCaption`, search/media/S3 models) |
-| [`crates/core/`](../crates/core/) | What server and ML share: database setup, migrations (`0007`–`0022`), the job queue protocol, bounded subprocess execution |
+| [`crates/core/`](../crates/core/) | What server and ML share: database setup, migrations (through `0023`), the job queue protocol, bounded subprocess execution |
 | [`crates/cli/`](../crates/cli/) | `atlas`, the standalone CLI (`auth`, `buckets`, `files`, `photos`, `keys`, `accounts`, `openapi`) plus homelab ops (`boot`, `shutdown`, `status`, `deploy`, `connect`, `build`, `dev`, `secrets`). Full table in its [README](../crates/cli/README.md) |
 | [`app/`](../app/) | **Atlas**, the native SwiftUI app (one codebase for iOS, iPadOS, and macOS): library, albums, people, places, files, S3 buckets, server telemetry, and search with speech/scene snippet context |
 | [`openapi/`](../openapi/) | Code-generated [OpenAPI 3.1 schema](../openapi/openapi.json), served live at `/openapi.json` and verified in CI |

@@ -107,7 +107,7 @@ sudo apt-get install -y cuda-toolkit   # from NVIDIA's apt repo; provides nvcc
 ### Packages the server needs
 
 ```bash
-sudo apt-get install -y build-essential cmake pkg-config \
+sudo apt-get install -y build-essential cmake pkg-config python3-venv unzip \
      ffmpeg poppler-utils libheif-dev libheif-plugin-libde265 nftables
 ```
 
@@ -278,8 +278,15 @@ drive, the graph that links them, and every vector.
 
 ```bash
 cd ~/atlas/db
-(umask 077; cp -n .env.example .env)
-${EDITOR:-nano} .env                      # replace change-me; use openssl rand -hex 32
+# First installation only. Preserve existing database credentials on upgrades.
+sudo install -d -m 755 /etc/atlas
+if [ ! -e .env ] && [ ! -L .env ]; then
+  if ! sudo test -e /etc/atlas/backend-postgres.env; then
+    sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" .env.example /etc/atlas/backend-postgres.env
+  fi
+  ln -s /etc/atlas/backend-postgres.env .env
+fi
+${EDITOR:-nano} .env                      # replace change-me before first start
 docker compose up -d --wait postgres
 docker compose ps                         # atlas-postgres ... healthy
 ```
