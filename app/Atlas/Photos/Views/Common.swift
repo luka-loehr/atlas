@@ -37,6 +37,14 @@ struct LoadingOrUnavailable: View {
 }
 
 extension View {
+    func driveTransferAlert(_ failed: Binding<Bool>) -> some View {
+        alert("File Transfer Incomplete", isPresented: failed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check your connection, available storage, and access to the files, then try again.")
+        }
+    }
+
     /// A change the server did not take: said, instead of looking as if it
     /// had worked.
     func changeFailedAlert(_ isPresented: Binding<Bool>) -> some View {
@@ -53,6 +61,33 @@ struct ServerUnavailableView: View {
     var body: some View {
         ContentUnavailableView("atlas Unreachable", systemImage: "moon.zzz.fill",
                                description: Text("Check that atlas is running and this \(Device.name) is on the tailnet."))
+    }
+}
+
+/// Preserve useful old rows during an offline refresh.
+struct DriveLoadFailure: View {
+    var showingPrevious = false
+    let retry: () -> Void
+
+    var body: some View {
+        if showingPrevious {
+            HStack {
+                Label("Couldn’t refresh files", systemImage: "exclamationmark.triangle")
+                Button("Retry", action: retry)
+            }
+            .padding(10)
+            .background(.regularMaterial, in: Capsule())
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, 8)
+        } else {
+            ContentUnavailableView {
+                Label("Couldn’t Load Files", systemImage: "folder.badge.questionmark")
+            } description: {
+                Text("Check your connection to Atlas and try again.")
+            } actions: {
+                Button("Retry", action: retry)
+            }
+        }
     }
 }
 

@@ -2,8 +2,8 @@ import SwiftUI
 
 struct DriveTrashScreen: View {
     let client: DriveClient
-    @State private var files: [DriveFile] = []
-    @State private var loaded = false
+    @State private var trash = DriveLoad<[DriveFile]>()
+    private var files: [DriveFile] { trash.value ?? [] }
     @State private var confirmEmpty = false
     @State private var deleting: DriveFile?
     @State private var changeFailed = false
@@ -64,7 +64,11 @@ struct DriveTrashScreen: View {
             }
         }
         .overlay {
-            if files.isEmpty && loaded {
+            if trash.failed {
+                DriveLoadFailure(showingPrevious: !files.isEmpty) { Task { await load() } }
+            } else if trash.value == nil {
+                ProgressView()
+            } else if files.isEmpty {
                 ContentUnavailableView("Trash Is Empty", systemImage: "trash")
             }
         }
@@ -76,7 +80,7 @@ struct DriveTrashScreen: View {
                 if let f = deleting { delete(f) }
             }
         }
-        .task { await load() }
+        .task(id: client.host) { trash.clear(); await load() }
         .refreshable { await load() }
         .changeFailedAlert($changeFailed)
     }
@@ -94,7 +98,7 @@ struct DriveTrashScreen: View {
         Task {
             do {
                 try await op()
-                withAnimation(.snappy) { files.removeAll { $0.id == f.id } }
+                withAnimation(.snappy) { trash.update { $0.removeAll { $0.id == f.id } } }
             } catch {
                 changeFailed = true
             }
@@ -102,8 +106,6 @@ struct DriveTrashScreen: View {
     }
 
     private func load() async {
-        // a failed reload keeps what is shown
-        if let fresh = try? await client.trash() { files = fresh }
-        loaded = true
+        await trash.load { try await client.trash() }
     }
 }

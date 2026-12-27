@@ -2,6 +2,27 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+/// Copy independently of the UI. Let the filesystem arbitrate when two
+/// concurrent downloads have the same display name.
+enum DriveExport {
+    static func copy(_ source: URL, named name: String, into folder: URL) throws -> URL {
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var destination = folder.appendingPathComponent(name)
+        var suffix = 2
+        while true {
+            do {
+                try FileManager.default.copyItem(at: source, to: destination)
+                return destination
+            } catch CocoaError.fileWriteFileExists {
+                let next = ext.isEmpty ? "\(base) \(suffix)" : "\(base) \(suffix).\(ext)"
+                destination = folder.appendingPathComponent(next)
+                suffix += 1
+            }
+        }
+    }
+}
+
 /// Downloads, uploads, Quick Look and drags of one Files view.
 @MainActor @Observable
 final class DriveTransfer {
@@ -9,8 +30,9 @@ final class DriveTransfer {
     var uploading: (done: Int, total: Int)?
     var preview: URL?
     var previewItems: [URL] = []
+    var failed = false
 
-    func quickLook(_ file: DriveFile, among files: [DriveFile], client: DriveClient) {
+    func quickLook(_ file: DriveFile, client: DriveClient) {
         run(file, client: client) { url in
             self.previewItems = [url]
             self.preview = url
@@ -27,15 +49,14 @@ final class DriveTransfer {
                 guard let tmp = try? await client.download(file),
                       let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { continue }
                 let safeName = DriveClient.safeFilename(file.name, fallback: file.hash)
-                var dest = downloads.appendingPathComponent(safeName)
-                var n = 2
-                while FileManager.default.fileExists(atPath: dest.path) {
-                    let base = (safeName as NSString).deletingPathExtension, ext = (safeName as NSString).pathExtension
-                    dest = downloads.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
-                    n += 1
-                }
-                if (try? FileManager.default.copyItem(at: tmp, to: dest)) != nil { saved.append(dest) }
+                do {
+                    let url = try await Task.detached(priority: .userInitiated) {
+                        try DriveExport.copy(tmp, named: safeName, into: downloads)
+                    }.value
+                    saved.append(url)
+                } catch { continue }
             }
+            if saved.count != files.count { failed = true }
             if !saved.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(saved) }
         }
     }
@@ -50,7 +71,10 @@ final class DriveTransfer {
                 if let url = try? await client.download(file) { urls.append(url) }
                 busy.remove("f\(file.id)")
             }
-            guard !urls.isEmpty, let view = window?.contentView else { return }
+            guard urls.count == files.count, !urls.isEmpty, let view = window?.contentView else {
+                failed = true
+                return
+            }
             let picker = NSSharingServicePicker(items: urls)
             picker.show(relativeTo: NSRect(origin: view.convert(point, from: nil), size: CGSize(width: 1, height: 1)),
                         of: view, preferredEdge: .minY)
@@ -60,6 +84,7 @@ final class DriveTransfer {
     /// Uploads one after another; true if any failed.
     func upload(_ urls: [URL], to folder: Int?, client: DriveClient) async -> Bool {
         guard !urls.isEmpty else { return false }
+        guard uploading == nil else { return true }
         uploading = (0, urls.count)
         defer { uploading = nil }
         var failed = false
@@ -96,7 +121,7 @@ final class DriveTransfer {
         busy.insert(key)
         Task {
             defer { busy.remove(key) }
-            if let url = try? await client.download(file) { then(url) }
+            do { then(try await client.download(file)) } catch { failed = true }
         }
     }
 }

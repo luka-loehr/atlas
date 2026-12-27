@@ -23,6 +23,7 @@ struct DriveScreen: View {
                     DriveTrashScreen(client: DriveClient(host: library.host))
                 }
         }
+        .id(library.host)
     }
 }
 
