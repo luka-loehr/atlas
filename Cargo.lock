@@ -176,7 +176,6 @@ name = "atlas-core"
 version = "0.10.0"
 dependencies = [
  "anyhow",
- "atlas-common",
  "deadpool-postgres",
  "futures-util",
  "image",
