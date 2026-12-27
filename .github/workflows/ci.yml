@@ -47,3 +47,4 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: python3 -m unittest discover -s scripts/render/runtime
+      - run: python3 -m unittest discover -s scripts/disk-guard

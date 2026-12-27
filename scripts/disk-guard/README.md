@@ -1,14 +1,20 @@
-# disk-guard — notice root filling up, and tell someone
+# Disk guard
 
-atlas has **one** physical device. `lsblk` shows `nvme0n1` carrying a single
-950 G LVM volume, and everything is on it: the 536 G photo library, Postgres,
-every service, `~/backups/`, and `/srv/backups/`. Filling root does not just
-stop builds — it stops Postgres and destroys the room needed to restore, at the
-same moment, with no off-volume copy. The blast radius is the whole box.
+The guard measures the primary filesystem and each mounted storage pool
+independently. A VM pool or render spool can fill up even when the primary
+filesystem has hundreds of GiB free. A loop device also consumes space on
+its backing filesystem, so adding the readings would double count space.
 
-On 2026-07-27 the volume went **75% → 84% in about twenty minutes** (~1.8 G/min)
-under several parallel `cargo test --workspace` builds. Nothing
-noticed a nine-point climb. This is the thing that notices.
+The default pools are `/var/lib/kiste`, `/var/lib/atlas-render`, `/srv/bulk`
+and `/srv/bulk-backup`. Set `DISK_GUARD_POOLS` to a colon-separated list
+to require specific mounts. An absent required mount is critical. An empty
+list disables pool checks. The host needs Python 3 and GNU coreutils.
+
+In JSON, `level` is the worst level across all volumes. `primary_level` and
+the existing numeric fields describe the primary mount. Each entry in
+`pools` has its own level, percentage and byte counters. A null percentage
+means the measurement was unavailable. The build floor and trend apply
+only to the primary mount. A small healthy spool cannot block a build.
 
 ```bash
 atlas-disk-guard --status        # where we are now, no alerts
@@ -137,9 +143,8 @@ this box is a 16 G tmpfs and filling it would have consumed RAM, not disk.
 | `DISK_GUARD_STATE_DIR` | `~/atlas-health` (the unit sets `/var/lib/atlas/health`) | burn-rate state and `disk.json` |
 | `DISK_GUARD_NOTE` | — | text prepended to every report; used by the self-test so a provoked alert is distinguishable from a real one |
 
-## What this does not cover
+## Related tools
 
-Reducing the *consumption* is [`../cargo-dev-profile.sh`](../cargo-dev-profile.sh)
-(`line-tables-only` debug info for dev/test builds). Getting the backups onto a
-**second physical disk** is [`../bulk-backup/`](../bulk-backup/) — this guard
-buys warning time, it does not remove the single-disk risk.
+[`cargo-dev-profile.sh`](../cargo-dev-profile.sh) reduces debug build size.
+[Bulk backup](../bulk-backup/) mirrors data onto a separate device.
+Run the guard tests with `python3 -m unittest discover -s scripts/disk-guard`.

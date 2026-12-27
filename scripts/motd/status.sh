@@ -91,6 +91,12 @@ root_label="root"
 if [ -b /dev/nvme0n1 ] || [ -d /sys/block/nvme0n1 ]; then root_label="nvme"; fi
 storage_parts=("${root_label} $(disk_info /)")
 
+for pool in /var/lib/kiste /var/lib/atlas-render; do
+  if mountpoint -q "$pool" 2>/dev/null; then
+    storage_parts+=("${pool##*/} $(disk_info "$pool")")
+  fi
+done
+
 bulk_dir=${ATLAS_MOTD_BULK:-/srv/bulk}
 if [ -n "$bulk_dir" ] && mountpoint -q "$bulk_dir" 2>/dev/null; then
   storage_parts+=("bulk $(disk_info "$bulk_dir")")
