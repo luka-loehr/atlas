@@ -131,16 +131,7 @@ pub async fn list(
     let q = s.queue.lock().await;
     let mut jobs: Vec<_> = q.values().filter(|j| j.owner == owner).collect();
     jobs.sort_by_key(|j| std::cmp::Reverse(j.created_at));
-    Json(
-        jobs.into_iter()
-            .map(|j| {
-                let mut v = j.public();
-                v["outputs"] = json!([]);
-                v["file_count"] = json!(j.outputs.len());
-                v
-            })
-            .collect(),
-    )
+    Json(jobs.into_iter().map(Job::summary).collect())
 }
 pub async fn status(
     State(s): State<Shared>,

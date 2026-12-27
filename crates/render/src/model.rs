@@ -215,13 +215,26 @@ impl Job {
             max_gpu_memory_mib: 0,
         })
     }
+    // Keep on-disk fields private by default. A list response should never
+    // serialize up to 20,000 artifacts per job just to replace them with [].
+    fn view(&self, outputs: &[Artifact]) -> Value {
+        serde_json::json!({
+            "id": self.id, "owner": self.owner, "kind": self.kind,
+            "status": self.status, "workers": self.workers,
+            "created_at": self.created_at, "started_at": self.started_at,
+            "finished_at": self.finished_at, "timeout_secs": self.timeout_secs,
+            "vram_mib": self.vram_mib, "input_bytes": self.input_bytes,
+            "input_sha256": self.input_sha256, "progress": self.progress,
+            "error": self.error, "outputs": outputs, "resume_from": self.resume_from,
+            "max_gpu_pct": self.max_gpu_pct, "max_gpu_memory_mib": self.max_gpu_memory_mib,
+        })
+    }
     pub fn public(&self) -> Value {
-        let mut v = serde_json::to_value(self).expect("serializable job");
-        if let Some(fields) = v.as_object_mut() {
-            for k in ["key_hash", "request_hash", "uid"] {
-                fields.remove(k);
-            }
-        }
+        self.view(&self.outputs)
+    }
+    pub fn summary(&self) -> Value {
+        let mut v = self.view(&[]);
+        v["file_count"] = self.outputs.len().into();
         v
     }
     pub fn terminal(&self) -> bool {
@@ -263,7 +276,13 @@ pub fn load(root: &Path) -> Result<Queue> {
     Ok(q)
 }
 pub fn outputs(dir: &Path) -> Result<Vec<Artifact>> {
-    fn visit(root: &Path, dir: &Path, out: &mut Vec<Artifact>, depth: u8) -> Result<()> {
+    fn visit(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<Artifact>,
+        depth: u8,
+        buf: &mut [u8],
+    ) -> Result<()> {
         ensure!(
             depth <= 24 && dir.symlink_metadata()?.is_dir(),
             "invalid output directory"
@@ -272,7 +291,7 @@ pub fn outputs(dir: &Path) -> Result<Vec<Artifact>> {
             let e = e?;
             let ft = e.file_type()?;
             if ft.is_dir() {
-                visit(root, &e.path(), out, depth + 1)?;
+                visit(root, &e.path(), out, depth + 1, buf)?;
                 continue;
             }
             if !ft.is_file() {
@@ -290,10 +309,9 @@ pub fn outputs(dir: &Path) -> Result<Vec<Artifact>> {
             );
             let mut file = File::open(e.path())?;
             let mut hasher = Sha256::new();
-            let mut buf = vec![0u8; 256 * 1024];
             let mut bytes = 0;
             loop {
-                let n = file.read(&mut buf)?;
+                let n = file.read(buf)?;
                 if n == 0 {
                     break;
                 }
@@ -311,7 +329,7 @@ pub fn outputs(dir: &Path) -> Result<Vec<Artifact>> {
         Ok(())
     }
     let mut out = vec![];
-    visit(dir, dir, &mut out, 0)?;
+    visit(dir, dir, &mut out, 0, &mut vec![0; 256 * 1024])?;
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
@@ -371,7 +389,19 @@ mod tests {
         j.key_hash = Some("internal".into());
         assert!(j.public().get("key_hash").is_none());
         assert!(j.public().get("uid").is_none());
-        assert!(serde_json::to_value(j).unwrap().get("key_hash").is_some());
+        j.outputs.push(Artifact {
+            path: "image.png".into(),
+            bytes: 1,
+            sha256: "test".into(),
+        });
+        let mut expected = serde_json::to_value(&j).unwrap();
+        for field in ["key_hash", "request_hash", "uid"] {
+            assert!(expected.as_object_mut().unwrap().remove(field).is_some());
+        }
+        assert_eq!(j.public(), expected);
+        expected["file_count"] = json!(1);
+        expected["outputs"] = json!([]);
+        assert_eq!(j.summary(), expected);
     }
     #[test]
     fn manifest() {
