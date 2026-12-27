@@ -106,9 +106,12 @@ struct MacRootView: View {
         .focusedSceneValue(\.windowActions, WindowActions(
             state: window,
             newAlbum: { newAlbum = true },
-            upload: window.upload,
-            newFolder: window.newFolder,
-            refresh: { Task { await model.refresh() } },
+            upload: window.isSearching ? nil : window.upload,
+            newFolder: window.isSearching ? nil : window.newFolder,
+            refresh: {
+                if window.sidebar?.searchesFiles == true { window.filesRefresh += 1 }
+                else { Task { await model.refresh() } }
+            },
             find: { searchFocused = true }))
         .albumNameAlert("New Album", isPresented: $newAlbum) { title in
             guard !title.isEmpty else { return }
@@ -119,6 +122,7 @@ struct MacRootView: View {
             }
         }
         .onAppear(perform: restore)
+        .onChange(of: model.library.host) { window.filesPath = [] }
         .onChange(of: window.sidebar) { _, item in
             savedSidebar = try? JSONEncoder().encode(item)
             window.inspected = nil
@@ -133,7 +137,7 @@ struct MacRootView: View {
         Group {
             if window.isSearching {
                 if item.searchesFiles {
-                    MacDriveSearch(query: window.search)
+                    MacDriveSearch(query: window.search).id(model.library.host)
                 } else {
                     MacSearchView(query: window.search)
                 }
@@ -152,9 +156,9 @@ struct MacRootView: View {
                         ProgressView()
                     }
                 case .files:
-                    MacDriveView()
+                    MacDriveView().id(model.library.host)
                 case .filesTrash:
-                    MacDriveTrash()
+                    MacDriveTrash().id(model.library.host)
                 case .sharedLinks:
                     NavigationStack {
                         SharedLinksScreen(library: model.library).formStyle(.grouped)

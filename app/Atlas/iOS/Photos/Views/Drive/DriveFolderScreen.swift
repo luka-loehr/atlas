@@ -9,8 +9,8 @@ struct DriveFolderScreen: View {
     var isRoot: Bool = false
     var searchMode: Bool = false
 
-    @State private var listing = DriveListing()
-    @State private var loaded = false
+    @State private var directory = DriveLoad<DriveListing>()
+    @State private var transferFailed = false
     @State private var previewURL: URL?
     @State private var busyFileID: Int?
     @State private var shareBundle: ShareBundle?
@@ -28,7 +28,8 @@ struct DriveFolderScreen: View {
     @State private var changeFailed = false
 
     @State private var searchText = ""
-    @State private var results: DriveListing?
+    private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var listing: DriveListing { directory.value ?? DriveListing() }
 
     var body: some View {
         Group {
@@ -41,16 +42,14 @@ struct DriveFolderScreen: View {
         .navigationTitle(searchMode ? "Search" : title)
         .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
         .toolbar { if !searchMode { toolbar } }
-        .task { if !searchMode { await load() } }
-        .task(id: searchText) {
-            guard searchMode else { return }
-            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { results = nil; return }
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            if let found = try? await client.search(trimmed), !Task.isCancelled {
-                results = found
+        .task(id: [client.host, query]) {
+            if searchMode {
+                directory.clear()
+                guard !query.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
             }
+            await load()
         }
         .quickLookPreview($previewURL)
         .sheet(item: $shareBundle) { bundle in
@@ -92,12 +91,13 @@ struct DriveFolderScreen: View {
             Text("The folder and the \(deletingFolder?.items ?? 0) files in it will be deleted permanently.")
         }
         .changeFailedAlert($changeFailed)
+        .driveTransferAlert($transferFailed)
     }
 
     private var content: some View {
         List {
-            if let results {
-                searchSections(results)
+            if searchMode {
+                searchSections(listing)
             } else {
                 if !listing.folders.isEmpty {
                     Section {
@@ -112,7 +112,6 @@ struct DriveFolderScreen: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollIndicators(.hidden)
         .refreshable { await load() }
         .overlay {
             if uploadTotal > 0 {
@@ -126,14 +125,22 @@ struct DriveFolderScreen: View {
                 }
                 .padding(20)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+            } else if directory.failed {
+                DriveLoadFailure(showingPrevious: !listing.files.isEmpty || !listing.folders.isEmpty) {
+                    Task { await load() }
+                }
             } else if searchMode {
-                if searchText.isEmpty {
+                if query.isEmpty {
                     ContentUnavailableView("Search Files", systemImage: "magnifyingglass",
                                            description: Text("Names and contents of documents"))
-                } else if let results, results.folders.isEmpty && results.files.isEmpty {
+                } else if directory.value == nil {
+                    ProgressView("Searching…")
+                } else if listing.folders.isEmpty && listing.files.isEmpty {
                     ContentUnavailableView.search(text: searchText)
                 }
-            } else if loaded && listing.folders.isEmpty && listing.files.isEmpty {
+            } else if directory.value == nil {
+                ProgressView()
+            } else if listing.folders.isEmpty && listing.files.isEmpty {
                 ContentUnavailableView("No Files", systemImage: "folder")
             }
         }
@@ -259,6 +266,7 @@ struct DriveFolderScreen: View {
                 Button { importing = true } label: {
                     Label("Upload Files", systemImage: "square.and.arrow.up")
                 }
+                .disabled(uploadTotal != 0)
                 Button { newFolderPrompt = true } label: {
                     Label("New Folder", systemImage: "folder.badge.plus")
                 }
@@ -299,15 +307,16 @@ struct DriveFolderScreen: View {
         busyFileID = f.id
         Task {
             defer { busyFileID = nil }
-            if let url = try? await client.download(f) { previewURL = url }
+            do { previewURL = try await client.download(f) } catch { transferFailed = true }
         }
     }
 
     private func share(_ f: DriveFile) {
+        guard busyFileID == nil else { return }
         busyFileID = f.id
         Task {
             defer { busyFileID = nil }
-            if let url = try? await client.download(f) { shareBundle = ShareBundle(urls: [url]) }
+            do { shareBundle = ShareBundle(urls: [try await client.download(f)]) } catch { transferFailed = true }
         }
     }
 
@@ -315,8 +324,11 @@ struct DriveFolderScreen: View {
         Task {
             do {
                 try await client.trashFiles([f.id])
-                withAnimation(.snappy) { listing.files.removeAll { $0.id == f.id } }
-                results?.files.removeAll { $0.id == f.id }
+                if searchMode {
+                    await load()
+                } else {
+                    withAnimation(.snappy) { directory.update { $0.files.removeAll { $0.id == f.id } } }
+                }
             } catch {
                 changeFailed = true
             }
@@ -324,21 +336,26 @@ struct DriveFolderScreen: View {
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, !urls.isEmpty else { return }
+        guard case .success(let urls) = result else {
+            if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled { transferFailed = true }
+            return
+        }
+        guard !urls.isEmpty, uploadTotal == 0 else { return }
+        uploadDone = 0
+        uploadTotal = urls.count
         Task {
-            uploadDone = 0
-            uploadTotal = urls.count
             var failed = false
             for url in urls {
-                // Kopie in tmp, damit der Upload nach Ende des Security-Scope
-                // noch aus der Datei streamen kann; kopiert wird abseits des
-                // Main-Threads (ein Video sind Gigabytes)
+                // Stage outside the main actor so a large import never stalls scrolling.
                 let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+                    .appendingPathComponent(UUID().uuidString)
                 do {
                     try await Task.detached(priority: .userInitiated) {
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory != true else {
+                            throw CocoaError(.fileReadUnsupportedScheme)
+                        }
                         try FileManager.default.copyItem(at: url, to: tmp)
                     }.value
                     try await client.upload(file: tmp, name: url.lastPathComponent, folder: folder)
@@ -349,14 +366,17 @@ struct DriveFolderScreen: View {
                 uploadDone += 1
             }
             uploadTotal = 0
-            if failed { changeFailed = true }
+            if failed { transferFailed = true }
             await load()
         }
     }
 
     private func load() async {
-        // a failed reload keeps what is shown
-        if let fresh = try? await client.list(folder: folder) { listing = fresh }
-        loaded = true
+        let term = query
+        if searchMode && term.isEmpty { directory.clear(); return }
+        await directory.load {
+            if searchMode { return try await client.search(term) }
+            return try await client.list(folder: folder)
+        }
     }
 }

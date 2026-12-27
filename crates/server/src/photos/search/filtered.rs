@@ -105,7 +105,7 @@ pub(super) async fn filtered(
         .unwrap_or("");
     let (rows_res, graph_res) = tokio::join!(
         c.query(&sql, &refs),
-        crate::graph::asset_ids_for_graph_query(&app.pool, graph_query_text, &people, GRAPH_LIMIT),
+        crate::graph::search_boosts(&app.pool, &c, graph_query_text, &people, GRAPH_LIMIT),
     );
     let rows = rows_res?;
     let graph_hits = match graph_res {

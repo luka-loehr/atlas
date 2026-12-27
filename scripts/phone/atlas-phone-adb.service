@@ -1,0 +1,36 @@
+[Unit]
+Description=Atlas USB device bridge
+After=systemd-udevd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=atlas-phone
+Group=atlas-phone
+UMask=0077
+RuntimeDirectory=atlas-phone
+RuntimeDirectoryMode=0700
+StateDirectory=atlas-phone
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/atlas-phone
+Environment=ADB_MDNS_AUTO_CONNECT=0
+ExecStart=/usr/local/lib/atlas-phone/adb -L localfilesystem:/run/atlas-phone/adb.sock server nodaemon
+Restart=always
+RestartSec=2
+PrivateTmp=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+DevicePolicy=closed
+DeviceAllow=char-usb_device rw
+TasksMax=128
+MemoryMax=384M
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

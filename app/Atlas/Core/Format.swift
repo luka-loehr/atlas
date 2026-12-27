@@ -36,13 +36,13 @@ enum DayRange {
         }
     }
 
-    private nonisolated(unsafe) static let range: DateIntervalFormatter = {
+    private static let range: DateIntervalFormatter = {
         let f = DateIntervalFormatter()
         f.locale = Locale(identifier: "en_GB")
         f.dateTemplate = "dMMMyyyy"
         return f
     }()
-    private nonisolated(unsafe) static let day: DateFormatter = {
+    private static let day: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_GB")
         f.setLocalizedDateFormatFromTemplate("dMMMMyyyy")

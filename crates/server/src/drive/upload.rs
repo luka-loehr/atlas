@@ -9,7 +9,8 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 use super::blob_path;
-use super::blobs::{collect_blobs, mime_for};
+use super::blobs::mime_for;
+use crate::storage::objects::gc_unreferenced_blobs;
 use crate::upload::{check_claimed_hash, header_time, receive};
 use crate::{ApiError, ApiResult, App, AppState, util};
 
@@ -60,7 +61,8 @@ async fn store_upload(
         .and_then(|s| s.trim().parse().ok());
     let modified = header_time(headers, "x-modified-at").unwrap_or_else(Utc::now);
 
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     if let Some(folder) = folder
         && c.query_opt("SELECT 1 FROM drive_folders WHERE id = $1", &[&folder])
             .await?
@@ -79,7 +81,7 @@ async fn store_upload(
     let existing = c
         .query_opt(
             "SELECT id, hash FROM drive_files
-             WHERE folder_id IS NOT DISTINCT FROM $1 AND name = $2 AND trashed_at IS NULL",
+             WHERE (folder_id = $1 OR ($1 IS NULL AND folder_id IS NULL)) AND name = $2 AND trashed_at IS NULL",
             &[&folder, &name],
         )
         .await?;
@@ -107,20 +109,21 @@ async fn store_upload(
             (row.get(0), false, None)
         }
     };
-    // make the new content searchable
+    crate::storage::bridge::resync_drive_ids(&c, &[id]).await?;
+    // Make the new content searchable in the same commit.
     queue::requeue(
-        &c,
+        c.client(),
         queue::DRIVE_TEXT,
         "drive_file",
         &id.to_string(),
         queue::PRIORITY_INTERACTIVE,
     )
     .await?;
-    drop(c);
+    c.commit().await?;
+    drop(conn);
     app.jobs_wake.notify_waiters();
-    crate::storage::bridge::sync_drive_file_to_objects(app, id).await?;
     if let Some(old) = orphan {
-        collect_blobs(app, &[old]).await?;
+        gc_unreferenced_blobs(app, &[old]).await?;
     }
     let event = if replaced {
         "file.updated"

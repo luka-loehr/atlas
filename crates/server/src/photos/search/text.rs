@@ -37,68 +37,7 @@ pub(super) fn regex_escape(s: &str) -> String {
 /// (for multi-word FTS matches), and falls back to the leading excerpt when
 /// the hit came from fuzzy trigram similarity.
 pub(super) fn transcript_snippet(transcript: &str, query: &str) -> Option<String> {
-    let trimmed = transcript.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // Cap scan to 256 KB so very long recordings stay sub-millisecond.
-    let capped = if trimmed.len() > 262_144 {
-        let mut end = 262_144;
-        while !trimmed.is_char_boundary(end) {
-            end -= 1;
-        }
-        &trimmed[..end]
-    } else {
-        trimmed
-    };
-
-    let lower_haystack = capped.to_lowercase();
-    let query_trimmed = query.trim();
-
-    let found = if !query_trimmed.is_empty() {
-        let lower_query = query_trimmed.to_lowercase();
-        if let Some(byte_pos) = lower_haystack.find(&lower_query) {
-            Some((byte_pos, lower_query.chars().count()))
-        } else {
-            let mut tokens: Vec<String> = lower_query
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .collect();
-            tokens.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
-            tokens.into_iter().find_map(|tok| {
-                lower_haystack
-                    .find(&tok)
-                    .map(|pos| (pos, tok.chars().count()))
-            })
-        }
-    } else {
-        None
-    };
-
-    let (start_char, take_chars) = match found {
-        Some((byte_pos, needle_chars)) => {
-            let char_before = lower_haystack[..byte_pos].chars().count();
-            let start = char_before.saturating_sub(60);
-            let take = (char_before - start) + needle_chars + 60;
-            (start, take)
-        }
-        None => (0, 120),
-    };
-
-    let mut iter = capped.chars().skip(start_char);
-    let raw_slice: String = iter.by_ref().take(take_chars).collect();
-    let has_more = iter.next().is_some() || capped.len() < trimmed.len();
-    let normalized = raw_slice.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "{}{}{}",
-        if start_char > 0 { "…" } else { "" },
-        normalized,
-        if has_more { "…" } else { "" },
-    ))
+    crate::util::context_snippet(transcript, query, Some(120))
 }
 
 /// Extract deduplicated lowercase tokens from a search query for exact GIN

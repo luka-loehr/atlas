@@ -76,16 +76,16 @@ enum MacShare {
                 let files = await ShareFiles.files(for: assets, client: client) {}
                 let access = folder.startAccessingSecurityScopedResource()
                 defer { if access { folder.stopAccessingSecurityScopedResource() } }
-                for file in files {
-                    var dest = folder.appendingPathComponent(file.lastPathComponent)
-                    var n = 2
-                    while FileManager.default.fileExists(atPath: dest.path) {
-                        dest = folder.appendingPathComponent("\(file.deletingPathExtension().lastPathComponent) \(n).\(file.pathExtension)")
-                        n += 1
-                    }
-                    try? FileManager.default.copyItem(at: file, to: dest)
+                let saved = await Task.detached(priority: .userInitiated) {
+                    files.compactMap { try? DriveExport.copy($0, named: $0.lastPathComponent, into: folder) }
+                }.value
+                if !saved.isEmpty { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                if saved.count != assets.count {
+                    let alert = NSAlert()
+                    alert.messageText = "Export Incomplete"
+                    alert.informativeText = "Exported \(saved.count) of \(assets.count) originals. Check available storage and your connection to Atlas."
+                    alert.runModal()
                 }
-                NSWorkspace.shared.activateFileViewerSelecting([folder])
             }
         }
         if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: handler) }

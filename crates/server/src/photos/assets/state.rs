@@ -66,18 +66,21 @@ async fn set_flag(app: &App, column: &str, b: &IdsValue) -> ApiResult<Json<Value
 
 pub async fn trash(State(app): State<AppState>, Json(b): Json<Ids>) -> ApiResult<Json<Value>> {
     check_batch_len(&b.ids)?;
-    let c = app.pool.get().await?;
-    let n = c
+    let mut c = app.pool.get().await?;
+    let tx = c.transaction().await?;
+    let n = tx
         .execute(
             "UPDATE assets SET trashed_at = now() WHERE id = ANY($1)",
             &[&b.ids],
         )
         .await?;
-    c.execute(
+    tx.execute(
         "UPDATE objects SET trashed_at = now() WHERE bucket = 'media' AND asset_id = ANY($1)",
         &[&b.ids],
     )
     .await?;
+    tx.commit().await?;
+    drop(c);
     hidden(&app, &b.ids).await;
     Ok(Json(json!({ "updated": n })))
 }
@@ -85,18 +88,20 @@ pub async fn trash(State(app): State<AppState>, Json(b): Json<Ids>) -> ApiResult
 /// Back into the timeline from wherever it was: trash, archive or locked.
 pub async fn restore(State(app): State<AppState>, Json(b): Json<Ids>) -> ApiResult<Json<Value>> {
     check_batch_len(&b.ids)?;
-    let c = app.pool.get().await?;
-    let n = c
+    let mut c = app.pool.get().await?;
+    let tx = c.transaction().await?;
+    let n = tx
         .execute(
             "UPDATE assets SET archived = false, trashed_at = NULL, locked = false WHERE id = ANY($1)",
             &[&b.ids],
         )
         .await?;
-    c.execute(
+    tx.execute(
         "UPDATE objects SET trashed_at = NULL WHERE bucket = 'media' AND asset_id = ANY($1)",
         &[&b.ids],
     )
     .await?;
+    tx.commit().await?;
     Ok(Json(json!({ "updated": n })))
 }
 
@@ -171,6 +176,7 @@ async fn purge(app: &App, ids: &[String]) -> ApiResult<u64> {
         .execute("DELETE FROM assets WHERE id = ANY($1)", &[&ids])
         .await?;
     tx.commit().await?;
+    drop(c);
 
     // files go after the commit: a failed transaction must not orphan rows
     for row in &originals {

@@ -1,5 +1,6 @@
 // The Worker's routes against an in-memory bucket.
 
+import { crc32 } from "node:zlib";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/store";
@@ -219,6 +220,20 @@ describe("public", () => {
     expect((await call(`/s/${ID}/f/t/${A1}`)).status).toBe(404);
   });
 
+  it("signals gone when a completed share expires during polling", async () => {
+    const poll = () => call(`/s/${ID}/status`);
+    await putManifest();
+    expect(await (await poll()).json()).toEqual({ ready: true });
+
+    const key = `s/${ID}/share.json`;
+    const stored = JSON.parse(await (await bucket.get(key))!.text());
+    await bucket.put(key, JSON.stringify({ ...stored, expires_at: Math.floor(Date.now() / 1000) - 1 }));
+    const expired = await poll();
+    expect(expired.status).toBe(410);
+    expect(expired.headers.get("Cache-Control")).toBe("no-store");
+    expect(await expired.json()).toEqual({ gone: true });
+  });
+
   it("serves files with ranges, HEAD and ETags", async () => {
     await putManifest();
     let r = await call(`/s/${ID}/f/v/${A1}`);
@@ -291,6 +306,28 @@ describe("public", () => {
     expect(text).toContain("the-video-original");
     expect(r.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
     expect((await call(`/s/${ID}/zip`, { method: "POST" })).status).toBe(405);
+  });
+
+  it("streams a ZIP with both stored and missing CRCs", async () => {
+    await putFile("o", A2, "the-video-original", "video/quicktime");
+    const firstCrc = crc32(new TextEncoder().encode("original-bytes"));
+    const items = manifest().items.map((item) => item.id === A1 ? { ...item, crc32: firstCrc } : item);
+    expect((await putManifest({ allow_download: true, items })).status).toBe(200);
+    const url = `/s/${ID}/zip`;
+    const head = await call(url, { method: "HEAD" });
+    const r = await call(url);
+    expect(r.status).toBe(200);
+    const zip = new DataView(await r.arrayBuffer());
+    expect(zip.byteLength).toBe(Number(head.headers.get("Content-Length")));
+    expect(zip.byteLength).toBe(Number(r.headers.get("Content-Length")));
+    // The first CRC goes in its header. Only the second file gets a descriptor.
+    expect(zip.getUint32(14, true)).toBe(firstCrc);
+    const second = 30 + "IMG_0042.HEIC".length + "original-bytes".length;
+    expect(zip.getUint32(second, true)).toBe(0x04034b50);
+    const descriptor = second + 30 + "IMG_0043.MOV".length + "the-video-original".length;
+    expect(zip.getUint32(descriptor, true)).toBe(0x08074b50);
+    expect(zip.getUint32(descriptor + 4, true)).toBe(crc32(new TextEncoder().encode("the-video-original")));
+    expect(zip.getUint32(descriptor + 16, true)).toBe(0x02014b50);
   });
 
   it("zips only what is stored and keeps password shares closed", async () => {

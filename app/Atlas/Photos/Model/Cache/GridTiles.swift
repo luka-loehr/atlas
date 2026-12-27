@@ -22,7 +22,12 @@ import os
 /// them in Application Support and follow thumbnails the server makes again
 /// (`MediaStore.thumbRemoved`).
 final class GridTiles: @unchecked Sendable {
-    static let shared = GridTiles()
+    static let shared: GridTiles = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let tiles = GridTiles(support: support)
+        MediaStore.thumbRemoved = { id in tiles.forget(id) }
+        return tiles
+    }()
 
     #if os(macOS)
     static let miniSide = 64
@@ -48,7 +53,9 @@ final class GridTiles: @unchecked Sendable {
     /// appended.
     private var mapped: NSData?
     private var advisedLength = 0
-    private var dirty = false
+    private var changes = 0
+    private var retired: [Int] = []
+    private let indexQueue = DispatchQueue(label: "atlas.tiles.index", qos: .utility)
     private var building: Task<Void, Never>?
     private let log = Logger(subsystem: "com.lukaloehr.atlas", category: "GridTiles")
 
@@ -65,8 +72,7 @@ final class GridTiles: @unchecked Sendable {
         return q
     }()
 
-    private init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    init(support: URL) {
         directory = support.appendingPathComponent("GridTiles", isDirectory: true)
         miniURL = directory.appendingPathComponent("mini.bin")
         indexURL = directory.appendingPathComponent("index.json")
@@ -95,11 +101,33 @@ final class GridTiles: @unchecked Sendable {
         #else
         ram.totalCostLimit = Int(min(memory / 16, 512 << 20))
         #endif
-        // a thumbnail made again on the server: its tiles are made again too
-        MediaStore.thumbRemoved = { id in GridTiles.shared.forget(id) }
     }
 
     // MARK: Reading
+
+    /// Settings counts the pinned files on disk, including unused mini
+    /// slots. Reading the sizes must not open or create the tile store.
+    static func diskBytes(in support: URL) -> Int64 {
+        let directory = support.appendingPathComponent("GridTiles", isDirectory: true)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        let keySet = Set(keys)
+        func size(_ url: URL) -> Int64 {
+            guard let values = try? url.resourceValues(forKeys: keySet),
+                  values.isRegularFile == true else { return 0 }
+            return Int64(values.fileSize ?? 0)
+        }
+
+        var bytes = size(directory.appendingPathComponent("mini.bin"))
+            + size(directory.appendingPathComponent("index.json"))
+        let sharp = directory.appendingPathComponent("sharp", isDirectory: true)
+        if let files = FileManager.default.enumerator(at: sharp, includingPropertiesForKeys: keys,
+                                                      options: .skipsHiddenFiles) {
+            for case let file as URL in files where file.pathExtension == "jpg" {
+                bytes += size(file)
+            }
+        }
+        return bytes
+    }
 
     /// The mini of `id`, at once (a read of 16 KB from the page cache).
     func mini(_ id: String) -> CGImage? {
@@ -129,9 +157,6 @@ final class GridTiles: @unchecked Sendable {
         lock.withLock { slots[id] != nil }
     }
 
-    /// How many photos have their tiles.
-    var count: Int { lock.withLock { slots.count } }
-
     /// A sharp tile already decoded in RAM.
     func cachedSharp(_ id: String) -> CGImage? { ram.object(forKey: id as NSString)?.image }
 
@@ -147,7 +172,10 @@ final class GridTiles: @unchecked Sendable {
             let image = self.decodeSharp(id)
             if let image { self.ram.setObject(CGImageBox(image), forKey: id as NSString, cost: image.bytesPerRow * image.height) }
             guard !op.isCancelled else { return }
-            DispatchQueue.main.async { MainActor.assumeIsolated { done(image) } }
+            DispatchQueue.main.async { [op] in
+                guard !op.isCancelled else { return }
+                MainActor.assumeIsolated { done(image) }
+            }
         }
         op.queuePriority = priority
         queue.addOperation(op)
@@ -178,10 +206,16 @@ final class GridTiles: @unchecked Sendable {
         return writeMini(id, mini)
     }
 
-    /// The index and the mapping, after a batch was stored.
-    func flush() {
-        saveIndex()
-        remap()
+    /// Remap after every batch, but avoid rewriting the complete index for
+    /// every 48 tiles. A forced flush is a barrier before dropping old WebPs.
+    @discardableResult
+    func flush(force: Bool = true) async -> Bool {
+        await withCheckedContinuation { continuation in
+            indexQueue.async { [self] in
+                remap()
+                continuation.resume(returning: saveIndex(force: force))
+            }
+        }
     }
 
     /// Makes what is missing for `ids` (newest first), in the background.
@@ -205,13 +239,14 @@ final class GridTiles: @unchecked Sendable {
                 for _ in 0..<max(2, ProcessInfo.processInfo.activeProcessorCount - 2) { next() }
                 for await ok in group {
                     if Task.isCancelled { group.cancelAll(); break }
-                    if ok { made += 1 }
-                    if made % 500 == 0 { self.saveIndex(); self.remap() }
+                    if ok {
+                        made += 1
+                        if made % 500 == 0 { await self.flush() }
+                    }
                     next()
                 }
             }
-            self.saveIndex()
-            self.remap()
+            await self.flush()
             self.log.info("grid tiles: made \(made) of \(missing.count) in \(Date().timeIntervalSince(started), format: .fixed(precision: 1)) s")
         }
     }
@@ -256,7 +291,7 @@ final class GridTiles: @unchecked Sendable {
                 try handle.write(contentsOf: packed)
             } catch { return false }
             slots[id] = slot
-            dirty = true
+            changes += 1
             return true
         }
     }
@@ -291,28 +326,38 @@ final class GridTiles: @unchecked Sendable {
         }
     }
 
-    private func forget(_ id: String) {
+    func forget(_ id: String) {
         lock.withLock {
-            if let slot = slots.removeValue(forKey: id) { free.append(slot); dirty = true }
+            // The on-disk index still points to this slot until its next save.
+            if let slot = slots.removeValue(forKey: id) { retired.append(slot); changes += 1 }
         }
         ram.removeObject(forKey: id as NSString)
         try? FileManager.default.removeItem(at: sharpURL(id))
     }
 
-    private func saveIndex() {
-        let snapshot: [String: Int]? = lock.withLock {
-            guard dirty else { return nil }
-            dirty = false
-            return slots
+    /// Only on indexQueue. Retain dirty state for a retry if the write fails.
+    private func saveIndex(force: Bool) -> Bool {
+        let pending: ([String: Int], [Int], Int)? = lock.withLock {
+            guard changes > 0, force || changes >= 480 else { return nil }
+            defer { changes = 0; retired = [] }
+            return (slots, retired, changes)
         }
-        guard let snapshot, let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+        guard let (snapshot, released, count) = pending else { return true }
+        do {
+            try JSONEncoder().encode(snapshot).write(to: indexURL, options: .atomic)
+            lock.withLock { free.append(contentsOf: released) }
+            return true
+        } catch {
+            lock.withLock { changes += count; retired.append(contentsOf: released) }
+            log.error("Could not save grid tile index: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     // MARK: Pixels
 
     private func sharpURL(_ id: String) -> URL {
-        let safe = String(id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "_" })
+        let safe = MediaStore.safe(id)
         return sharpDirectory.appendingPathComponent(String(safe.prefix(2)), isDirectory: true)
             .appendingPathComponent(safe + ".jpg")
     }

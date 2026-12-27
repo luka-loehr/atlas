@@ -6,8 +6,9 @@ Postgres tools needed on the host.
 
 | Path | What it is |
 |---|---|
-| `backup.sh` | pg_dump (custom format, zstd) + globals dump to `/srv/backups/atlas-postgres`, archive verified with `pg_restore -l`, then retention |
-| `restore-drill.sh` | restores the newest dump into scratch DB `atlas_restore_drill`, compares exact per-table row counts against live, checks embedding dims, drops the scratch DB (`--keep` to inspect) |
+| `backup.sh` | pg_dump (custom format, zstd), snapshot counts and globals in `/srv/backups/atlas-postgres`, archive verified with `pg_restore -l`, then retention |
+| `restore-drill.sh` | restores the newest dump into scratch DB `atlas_restore_drill`, compares per-table row counts, checks embedding dimensions, drops the scratch DB (`--keep` to inspect) |
+| `counts.sql` | exact row counts for every ordinary table in the public schema |
 | `atlas-pg-backup.service` | oneshot wrapper around `backup.sh` (runs as the installing user, idle IO, 30 min timeout) |
 | `atlas-pg-backup.timer` | nightly at 03:30 ± 10 min, `Persistent=true` |
 | `install.sh` | renders both units into `/etc/systemd/system` (via `../lib/install-unit.sh`), enables the timer |
@@ -49,6 +50,17 @@ docker exec -i atlas-postgres pg_restore -U atlas -d atlas --no-owner --exit-on-
 
 Run `restore-drill.sh` after any Postgres major upgrade and every few months.
 
+Keep the matching `.dump.counts` file with each dump. The backup uses
+`pg_export_snapshot()` and `pg_dump --snapshot` so ongoing writes do not
+change the expected counts. The drill checks the archive SHA-256 before
+restoring and compares every table, including `ingest_jobs`. Count files
+follow the same retention schedule as the dumps.
+
+For older dumps without a count file the drill warns and compares against
+live data. Later writes can affect these legacy results. Only the legacy
+comparison tolerates changes to `ingest_jobs`. Both modes require a readable
+2048-dimensional embedding, so run the drill after the first indexing pass.
+
 ## Off-disk copy
 
 `/srv/backups` sits on the NVMe, so on its own it does not survive that disk
@@ -56,3 +68,5 @@ dying. [`../bulk-backup/`](../bulk-backup/) copies it every hour onto the USB
 backup disk (`/srv/bulk-backup/current/backups/`, versioned in
 `snapshots/`). Both disks are still in the same box, so this is not an
 off-site copy.
+
+The drill stops if `atlas_restore_drill` already exists. Review any retained scratch database before another run.

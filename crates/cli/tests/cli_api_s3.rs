@@ -62,6 +62,10 @@ struct MockDb {
     keys: BTreeMap<String, ApiKeyInfo>,
     accounts: BTreeMap<String, AccountInfo>,
     disable_online_presign: bool,
+    page_size: Option<usize>,
+    omit_cursor: bool,
+    repeat_cursor: bool,
+    stale_stat: bool,
 }
 
 impl MockDb {
@@ -307,9 +311,17 @@ async fn h_objects_ls(
     let db = st.inner.lock().unwrap();
     let mut objects = Vec::new();
     let mut common_prefixes = Vec::new();
+    let cursor = params.get("cursor");
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1000)
+        .min(db.page_size.unwrap_or(1000));
 
+    let mut is_truncated = false;
+    let mut last_visible = None;
     for ((b, k), obj) in &db.objects {
-        if b != &name {
+        if b != &name || cursor.is_some_and(|c| k <= c) {
             continue;
         }
         if !prefix.is_empty() && !k.starts_with(&prefix) {
@@ -320,15 +332,23 @@ async fn h_objects_ls(
         {
             continue;
         }
-        if let Some(ref delim) = delimiter {
+        let group = delimiter.as_ref().and_then(|d| {
             let rest = &k[prefix.len()..];
-            if let Some(idx) = rest.find(delim.as_str()) {
-                let cp = format!("{}{}", prefix, &rest[..=idx]);
-                if !common_prefixes.contains(&cp) {
-                    common_prefixes.push(cp);
-                }
-                continue;
-            }
+            rest.find(d.as_str())
+                .map(|i| format!("{}{}", prefix, &rest[..=i]))
+        });
+        let visible = group.as_ref().unwrap_or(k);
+        if cursor.is_some_and(|c| visible <= c) || last_visible.as_ref() == Some(visible) {
+            continue;
+        }
+        if objects.len() + common_prefixes.len() == limit {
+            is_truncated = true;
+            break;
+        }
+        last_visible = Some(visible.clone());
+        if let Some(group) = group {
+            common_prefixes.push(group);
+            continue;
         }
         objects.push(ObjectInfo {
             bucket: b.clone(),
@@ -346,14 +366,21 @@ async fn h_objects_ls(
         });
     }
 
+    let next_cursor = if db.omit_cursor || !is_truncated {
+        None
+    } else if db.repeat_cursor && cursor.is_some() {
+        cursor.cloned()
+    } else {
+        last_visible
+    };
     axum::Json(ListObjectsResponse {
         bucket: name,
         prefix,
         delimiter,
         common_prefixes,
         objects,
-        is_truncated: false,
-        next_cursor: None,
+        is_truncated,
+        next_cursor,
     })
     .into_response()
 }
@@ -464,7 +491,11 @@ async fn h_object_stat(
             key,
             size: obj.data.len() as i64,
             etag: obj.etag.clone(),
-            sha256: obj.sha256.clone(),
+            sha256: if db.stale_stat {
+                "0".repeat(64)
+            } else {
+                obj.sha256.clone()
+            },
             content_type: obj.content_type.clone(),
             metadata: obj.metadata.clone(),
             asset_id: None,
@@ -1030,6 +1061,11 @@ fn run_atlas(args: &[&str], env_vars: &[(&str, &str)], stdin_data: Option<&str>)
         .env_remove("ATLAS_SECRET_ACCESS_KEY")
         .env_remove("ATLAS_TOKEN")
         .env_remove("ATLAS_CREDENTIALS_FILE")
+        .env("ATLAS_PROXY", "direct")
+        .env(
+            "ATLAS_CREDENTIALS_FILE",
+            "/nonexistent/atlas-test-credentials.json",
+        )
         .env_remove("HTTP_PROXY")
         .env_remove("HTTPS_PROXY")
         .env_remove("http_proxy")
@@ -1613,4 +1649,389 @@ async fn iam_keys_accounts_openapi_and_compat_flags() {
     assert!(help.contains("SSH & MACHINE"));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn tailnet_proxy_keeps_other_origins_on_their_normal_route() {
+    async fn endpoint(label: &'static str) -> String {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let app = Router::new().fallback(move || async move { label });
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    let origin = endpoint("direct").await;
+    let ambient = endpoint("ambient").await;
+    let tailscale = endpoint("tailscale").await;
+    let request = |url: &str| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_atlas"));
+        cmd.arg("openapi")
+            .env_clear()
+            .env("HOME", "/nonexistent")
+            .env("ATLAS_TOKEN", "test-token")
+            .env("ATLAS_URL", url)
+            .env("HTTP_PROXY", &ambient)
+            .env("ATLAS_TAILSCALE_PROXY", &tailscale);
+        cmd
+    };
+
+    let out = request(&origin).output().await.unwrap();
+    assert_eq!(out.stdout, b"ambient");
+    let out = request(&origin)
+        .env("NO_PROXY", "127.0.0.1")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"direct");
+    let out = request(&origin)
+        .env("ATLAS_PROXY", "direct")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"direct");
+    let out = request("http://fixture.example.ts.net")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"tailscale");
+    let out = request("http://fixture.example.ts.net")
+        .env_remove("ATLAS_TAILSCALE_PROXY")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"ambient");
+    let home = temp_test_dir("tailnet-proxy");
+    let dir = home.join(".config/atlas");
+    std::fs::create_dir_all(&dir).unwrap();
+    let setting = dir.join("env");
+    std::fs::write(&setting, format!("ATLAS_TAILSCALE_PROXY={tailscale}\n")).unwrap();
+    let configured = || {
+        let mut cmd = request("http://fixture.example.ts.net");
+        cmd.env("HOME", &home).env_remove("ATLAS_TAILSCALE_PROXY");
+        cmd
+    };
+    assert_eq!(configured().output().await.unwrap().stdout, b"tailscale");
+    for flag in ["off", ""] {
+        let out = configured()
+            .env("ATLAS_TAILSCALE_PROXY", flag)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, b"ambient");
+    }
+    let out = request(&origin)
+        .env("HOME", &home)
+        .env_remove("ATLAS_TAILSCALE_PROXY")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"ambient");
+    std::fs::write(&setting, "ATLAS_TAILSCALE_PROXY=socks5h://127.0.0.1:0\n").unwrap();
+    let out = configured().output().await.unwrap();
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("ATLAS_TAILSCALE_PROXY"));
+    std::fs::remove_dir_all(&home).unwrap();
+    let out = request("http://fixture.example.ts.net")
+        .env("ATLAS_TAILSCALE_PROXY", "file:///tmp/invalid")
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ATLAS_TAILSCALE_PROXY"));
+}
+
+fn seed_files(st: &MockState, objects: &[(&str, &[u8])]) {
+    for &(key, data) in objects {
+        let _ = store_object(
+            st,
+            "files".to_owned(),
+            key.to_owned(),
+            &HeaderMap::new(),
+            data.to_vec(),
+        );
+    }
+}
+
+fn atlas_json(args: &[&str], env: &[(&str, &str)]) -> Value {
+    let output = run_atlas(args, env, None);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_paginated_inventory_and_usage_cover_exact_directory() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    st.inner.lock().unwrap().page_size = Some(2);
+    seed_files(
+        &st,
+        &[
+            ("out/1 + & 夏", b"a"),
+            ("out/a/2", b"bbb"),
+            ("out/a/sub/3", b"ccc"),
+            ("out/b/4", b"dd"),
+            ("out/b/5", b""),
+            ("out-old/keep", b"unrelated"),
+            ("out", b"keep"),
+        ],
+    );
+    let first = atlas_json(
+        &["files", "ls", "files/out/", "-r", "--limit", "1", "--json"],
+        &env,
+    );
+    assert_eq!(first["next_cursor"], "out/1 + & 夏");
+    let rest = atlas_json(
+        &[
+            "files",
+            "ls",
+            "files/out/",
+            "-r",
+            "--all",
+            "--cursor",
+            first["next_cursor"].as_str().unwrap(),
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(rest["objects"].as_array().unwrap().len(), 4);
+    assert_eq!(rest["objects"][0]["key"], "out/a/2");
+    assert_eq!(rest["is_truncated"], false);
+    assert_eq!(rest["next_cursor"], Value::Null);
+
+    let folded = atlas_json(&["files", "ls", "files/out/", "--json"], &env);
+    assert_eq!(folded["next_cursor"], "out/a/");
+    let after = atlas_json(
+        &["files", "ls", "files/out/", "--cursor", "out/a/", "--json"],
+        &env,
+    );
+    assert_eq!(after["common_prefixes"], json!(["out/b/"]));
+    let full = atlas_json(&["files", "ls", "files/out/", "--all", "--json"], &env);
+    assert_eq!(full["objects"].as_array().unwrap().len(), 1);
+    assert_eq!(full["common_prefixes"], json!(["out/a/", "out/b/"]));
+    assert_eq!(full["delimiter"], "/");
+    assert_eq!(full["is_truncated"], false);
+    let report = atlas_json(&["s3", "du", "files/out", "--top", "2", "--json"], &env);
+    assert_eq!(report["total"]["objects"], 5);
+    assert_eq!(report["total"]["bytes"], 9);
+    assert_eq!(report["groups"][0]["prefix"], "out/a/");
+    assert_eq!(report["groups"][0]["bytes"], 6);
+    assert_eq!(report["groups"][1]["bytes"], 2);
+    assert_eq!(report["groups"][2]["bytes"], 1);
+    assert_eq!(report["largest"][0]["key"], "out/a/2");
+    assert_eq!(report["largest"][1]["key"], "out/a/sub/3");
+    assert_eq!(report["largest"][0]["bytes"], 3);
+    let empty = atlas_json(
+        &["files", "du", "files/missing", "--depth", "0", "--json"],
+        &env,
+    );
+    assert_eq!(empty["total"], json!({"objects":0,"bytes":0,"latest":null}));
+    assert_eq!(empty["groups"], json!([]));
+    let out = run_atlas(&["files", "rm", "files/out", "-r"], &env, None);
+    assert!(out.status.success());
+    let db = st.inner.lock().unwrap();
+    assert_eq!(db.objects.len(), 2);
+    for key in ["out", "out-old/keep"] {
+        assert!(db.objects.contains_key(&("files".into(), key.into())));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_incomplete_listing_aborts_before_recursive_deletes() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    seed_files(&st, &[("out/a", b"a"), ("out/b", b"b"), ("out/c", b"c")]);
+    for omit in [true, false] {
+        {
+            let mut db = st.inner.lock().unwrap();
+            db.page_size = Some(1);
+            db.omit_cursor = omit;
+            db.repeat_cursor = !omit;
+        }
+        let out = run_atlas(&["files", "rm", "files/out", "-r"], &env, None);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete listing"));
+        assert_eq!(st.inner.lock().unwrap().objects.len(), 3);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_json_plan_matches_verified_changes_without_touching_siblings() {
+    let (url, st) = start_mock_server().await;
+    let key = format!("{TEST_AK}:{TEST_SK}");
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_API_KEY", key.as_str())];
+    let dir = temp_test_dir("plan");
+    for (name, data) in [
+        ("a", "new"),
+        ("b", "beta"),
+        ("c", ""),
+        ("d", "same"),
+        ("e", "test"),
+    ] {
+        std::fs::write(dir.join(name), data).unwrap();
+    }
+    seed_files(
+        &st,
+        &[
+            ("out/a", b"old"),
+            ("out/b", b"b"),
+            ("out/d", b"same"),
+            ("out/e", b"test"),
+            ("out/f", b"stale"),
+            ("out-old/f", b"keep"),
+            ("out/", b""),
+        ],
+    );
+    {
+        let mut db = st.inner.lock().unwrap();
+        db.page_size = Some(2);
+        db.objects
+            .get_mut(&("files".into(), "out/e".into()))
+            .unwrap()
+            .sha256
+            .clear();
+    }
+    let mut args = vec![
+        "files",
+        "sync",
+        dir.to_str().unwrap(),
+        "s3://files/out",
+        "--delete",
+        "--verify",
+        "--json",
+        "--dry-run",
+    ];
+    let mut plan = atlas_json(&args, &env);
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["transfers"], 4);
+    assert_eq!(plan["unchanged"], 1);
+    assert_eq!(plan["deletes"], 1);
+    assert_eq!(plan["delete_bytes"], 5);
+    assert_eq!(plan["transfer_bytes"], 11);
+    assert_eq!(
+        plan["changes"],
+        json!([
+            {"path":"a","action":"upload","bytes":3,"reason":"sha256"},
+            {"path":"b","action":"upload","bytes":4,"reason":"size"},
+            {"path":"c","action":"upload","bytes":0,"reason":"missing"},
+            {"path":"e","action":"upload","bytes":4,"reason":"missing_sha256"},
+            {"path":"f","action":"delete","bytes":5,"reason":"destination_only"}
+        ])
+    );
+    {
+        let db = st.inner.lock().unwrap();
+        assert_eq!(db.objects[&("files".into(), "out/a".into())].data, b"old");
+        assert!(!db.objects.contains_key(&("files".into(), "out/c".into())));
+        assert!(db.objects.contains_key(&("files".into(), "out/f".into())));
+    }
+    args.pop();
+    plan["dry_run"] = json!(false);
+    assert_eq!(atlas_json(&args, &env), plan);
+    let unchanged = atlas_json(&args, &env);
+    assert_eq!(unchanged["unchanged"], 5);
+    assert_eq!(unchanged["changes"], json!([]));
+    {
+        let db = st.inner.lock().unwrap();
+        assert!(
+            db.objects
+                .contains_key(&("files".into(), "out-old/f".into()))
+        );
+        assert!(db.objects.contains_key(&("files".into(), "out/".into())));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_upload_verification_keeps_pending_deletes() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    let dir = temp_test_dir("verify-put");
+    std::fs::write(dir.join("a"), b"new").unwrap();
+    seed_files(&st, &[("out/stale", b"keep")]);
+    st.inner.lock().unwrap().stale_stat = true;
+    let out = run_atlas(
+        &[
+            "files",
+            "sync",
+            dir.to_str().unwrap(),
+            "s3://files/out",
+            "--delete",
+            "--verify",
+            "--json",
+        ],
+        &env,
+        None,
+    );
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("upload verification failed"));
+    assert!(
+        st.inner
+            .lock()
+            .unwrap()
+            .objects
+            .contains_key(&("files".into(), "out/stale".into()))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_verifies_download_before_replace_and_only_then_deletes() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    let dir = temp_test_dir("verify-get");
+    let dest = dir.join("dest");
+    let target = dest.join("a");
+    let stale = dest.join("stale");
+    seed_files(&st, &[("out/a", b"new"), ("out-old/b", b"keep")]);
+    let mut args = vec![
+        "files",
+        "sync",
+        "s3://files/out",
+        dest.to_str().unwrap(),
+        "--delete",
+        "--verify",
+        "--json",
+        "--dry-run",
+    ];
+    let plan = atlas_json(&args, &env);
+    assert_eq!(
+        plan["changes"],
+        json!([{"path":"a","action":"download","reason":"missing","bytes":3}])
+    );
+    assert!(!dest.exists());
+    args.pop();
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::write(&stale, b"keep").unwrap();
+    for digest in ["", &"f".repeat(64)] {
+        st.inner
+            .lock()
+            .unwrap()
+            .objects
+            .get_mut(&("files".into(), "out/a".into()))
+            .unwrap()
+            .sha256 = digest.into();
+        let out = run_atlas(&args, &env, None);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("SHA-256"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert!(stale.exists());
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
+    }
+    seed_files(&st, &[("out/a", b"new"), ("out/sub/zero", b"")]);
+    let report = atlas_json(&args, &env);
+    assert_eq!(report["transfers"], 2);
+    assert_eq!(report["transfer_bytes"], 3);
+    assert_eq!(report["delete_bytes"], 4);
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!(std::fs::read(dest.join("sub/zero")).unwrap(), b"");
+    assert!(!stale.exists());
+    assert_eq!(atlas_json(&args, &env)["unchanged"], 2);
+    std::fs::remove_dir_all(dir).unwrap();
 }

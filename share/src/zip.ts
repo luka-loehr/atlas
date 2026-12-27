@@ -344,36 +344,40 @@ export function zipStream(
     {
       async pull(controller) {
         if (done) return;
+        if (reader) {
+          const e = plan.entries[i]!;
+          const r = await reader.read();
+          if (!r.done) {
+            const chunk = r.value;
+            seen += chunk.length;
+            if (seen > e.size) throw new Error(`zip: entry ${i} is longer than planned`);
+            if (e.crc === undefined) crc = crc32(crc, chunk);
+            controller.enqueue(chunk);
+            return;
+          }
+          if (seen !== e.size) throw new Error(`zip: entry ${i} is shorter than planned`);
+          crcs[i] = e.crc ?? crc;
+          reader = null;
+          i++;
+          if (e.crc === undefined) {
+            controller.enqueue(descriptor(e, crc));
+            return;
+          }
+          // A stored CRC is already in the local header. Satisfy this pull
+          // with the next header or trailer, with no descriptor in between.
+        }
         if (i >= plan.entries.length) {
           controller.enqueue(zipTrailer(plan, crcs));
           controller.close();
           done = true;
           return;
         }
-        const e = plan.entries[i]!;
-        if (!reader) {
-          const body = await open(i);
-          if (!body) throw new Error(`zip: entry ${i} is missing`);
-          reader = body.getReader();
-          crc = 0;
-          seen = 0;
-          controller.enqueue(localHeader(e));
-          return;
-        }
-        const r = await reader.read();
-        if (!r.done) {
-          const chunk = r.value;
-          seen += chunk.length;
-          if (seen > e.size) throw new Error(`zip: entry ${i} is longer than planned`);
-          crc = crc32(crc, chunk);
-          controller.enqueue(chunk);
-          return;
-        }
-        if (seen !== e.size) throw new Error(`zip: entry ${i} is shorter than planned`);
-        crcs[i] = crc;
-        reader = null;
-        controller.enqueue(descriptor(e, crc));
-        i++;
+        const body = await open(i);
+        if (!body) throw new Error(`zip: entry ${i} is missing`);
+        reader = body.getReader();
+        crc = 0;
+        seen = 0;
+        controller.enqueue(localHeader(plan.entries[i]!));
       },
       async cancel(reason) {
         done = true;

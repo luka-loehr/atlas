@@ -28,6 +28,7 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
     var visible: [Int: PhotoCellLayer] = [:]
     private var pool: [PhotoCellLayer] = []
     private var prefetches: [Int: Operation] = [:]
+    private var previousPrefetch: (reach: Range<Int>, visible: Range<Int>, pixels: Int)?
     private var lastTop = -1
     private var lastBottom = -1
     private var lastY: CGFloat = 0
@@ -98,6 +99,7 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
         for cell in visible.values { cell.reset() }
         for t in prefetches.values { t.cancel() }
         prefetches = [:]
+        previousPrefetch = nil
     }
 
     deinit {
@@ -166,6 +168,7 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
         visible = [:]
         for t in prefetches.values { t.cancel() }
         prefetches = [:]
+        previousPrefetch = nil
         relayout(keeping: false)
         if startAtEnd, !new.isEmpty, !openedAtEnd || wasAtEnd || first {
             // the newest photos in view: at first, and after new ones
@@ -271,7 +274,7 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
         if force { for (i, cell) in visible { cell.selected = selected.contains(i) } }
         CATransaction.commit()
 
-        prefetch(around: rect, pixels: px)
+        prefetch(around: rect, visibleRange: wanted, pixels: px)
         middle = index(near: CGPoint(x: rect.midX, y: rect.midY))
         // the month in the subtitle
         let top = index(near: CGPoint(x: 1, y: rect.minY + clip.contentInsets.top + 1)) ?? 0
@@ -293,14 +296,20 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
 
     /// Three screens of rows in the direction of travel (and one behind)
     /// are decoded ahead into RAM; what fell out of reach is cancelled.
-    private func prefetch(around rect: CGRect, pixels px: Int) {
+    private func prefetch(around rect: CGRect, visibleRange: Range<Int>, pixels px: Int) {
         let down = rect.minY >= lastY
         lastY = rect.minY
         let ahead = rect.height * 3, behind = rect.height
         let reach = CGRect(x: 0, y: rect.minY - (down ? behind : ahead), width: rect.width,
                            height: rect.height + ahead + behind)
         let wanted = indices(in: reach)
-        for (i, op) in prefetches where !wanted.contains(i) {
+        // The clip moves every frame. Revisit the rows only when a boundary
+        // changes, or the backing scale or zoom calls for another pixel size.
+        if let prior = previousPrefetch, prior.reach == wanted,
+           prior.visible == visibleRange, prior.pixels == px { return }
+        let resized = previousPrefetch?.pixels != px
+        previousPrefetch = (wanted, visibleRange, px)
+        for (i, op) in prefetches where resized || !wanted.contains(i) {
             op.cancel()
             prefetches[i] = nil
         }
@@ -308,14 +317,14 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
         let big = px > GridTiles.sharpSide + 32
         for i in wanted where visible[i] == nil && prefetches[i] == nil {
             let id = assets[i].id
-            if big {
+            if big || DemoStore.isDemoID(id) {
                 guard MediaCache.shared.gridImage(id: id, pixels: px) == nil else { continue }
                 let ticket = MediaCache.shared.requestGrid(id: id, pixels: px, urgent: false) { [weak self] _ in
                     self?.prefetches[i] = nil
                 }
                 prefetches[i] = TicketCancel(ticket)
             } else {
-                guard tiles.cachedSharp(id) == nil else { continue }
+                guard tiles.has(id), tiles.cachedSharp(id) == nil else { continue }
                 prefetches[i] = tiles.requestSharp(id, priority: .low) { [weak self] _ in self?.prefetches[i] = nil }
             }
         }

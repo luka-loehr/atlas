@@ -46,6 +46,22 @@ The full list with one line each sits at the top of
 [`photos/mod.rs`](src/photos/mod.rs), [`drive/mod.rs`](src/drive/mod.rs),
 [`system/mod.rs`](src/system/mod.rs) and [`share/mod.rs`](src/share/mod.rs).
 
+## Verifying backups before device cleanup
+
+For upload deduplication, send up to 10,000 hashes to `POST /v1/assets/exists`
+as `{"hashes":["…"]}`. The response lists catalog IDs in `have`.
+
+Before deleting a local copy, send `{"hashes":["…"],"verify_originals":true}`
+with up to 200 candidate hashes. Use small batches for large videos. Atlas
+reads the corresponding live originals and computes SHA-256 while streaming.
+Missing, unreadable, trashed and mismatched originals are omitted. Two
+verification reads at most can run concurrently in the server process.
+
+Require both `"verified_originals":true` and the file's hash in `have`.
+Keep the local copy if either is missing or the request fails. Older
+servers ignore the verification option. Verification checks the file at
+request time and cannot prevent later edits or deletion.
+
 ## How it is built
 
 - **Timeline cache** ([`photos/timeline.rs`](src/photos/timeline.rs)). Every

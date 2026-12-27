@@ -12,6 +12,16 @@ use crate::{ApiResult, App, AppState};
 /// keeps working with the old contents meanwhile.
 pub async fn album_changed(app: &AppState, album: i64) -> Result<()> {
     let c = app.pool.get().await?;
+    sync_album(app, &c, album).await
+}
+
+// Share updates can be nested within an album edit or removal of hidden
+// assets. Never wait for another checkout while holding a pool client.
+pub(super) async fn sync_album(
+    app: &AppState,
+    c: &deadpool_postgres::Object,
+    album: i64,
+) -> Result<()> {
     let Some(row) = c
         .query_opt(
             "SELECT s.id, a.title FROM shares s JOIN albums a ON a.id = s.album_id
@@ -23,10 +33,10 @@ pub async fn album_changed(app: &AppState, album: i64) -> Result<()> {
         return Ok(());
     };
     let (id, title): (String, String) = (row.get(0), row.get(1));
-    let assets = album_assets(&c, album).await?;
+    let assets = album_assets(c, album).await?;
     if assets.is_empty() {
         // nothing left to show: the link goes
-        return end(app, &c, &id).await;
+        return end(app, c, &id).await;
     }
     c.execute(
         "UPDATE shares SET asset_ids = $2, title = $3, state = 'uploading', error = NULL WHERE id = $1",
@@ -49,6 +59,7 @@ pub async fn album_removed(app: &AppState, album: i64) -> Result<()> {
         .iter()
         .map(|r| r.get(0))
         .collect();
+    drop(c);
     if let Some(remote) = Remote::new(app) {
         for id in ids {
             if let Err(e) = remote.delete(&id).await {
@@ -74,7 +85,7 @@ pub async fn assets_hidden(app: &AppState, ids: &[String]) -> Result<()> {
     for r in rows {
         let (id, album): (String, Option<i64>) = (r.get(0), r.get(1));
         if let Some(album) = album {
-            album_changed(app, album).await?;
+            sync_album(app, &c, album).await?;
             continue;
         }
         let left = c
@@ -150,6 +161,7 @@ async fn reconcile(app: &App) {
     let Ok(rows) = c.query("SELECT id FROM shares", &[]).await else {
         return;
     };
+    drop(c);
     let known: std::collections::HashSet<String> = rows.iter().map(|r| r.get(0)).collect();
     for id in stored.into_iter().filter(|id| !known.contains(id)) {
         match remote.delete(&id).await {

@@ -5,8 +5,9 @@ import UniformTypeIdentifiers
 /// Deleted files: recovered or deleted for good.
 struct MacDriveTrash: View {
     @Environment(AppModel.self) private var model
-    @State private var files: [DriveFile] = []
-    @State private var loaded = false
+    @Environment(MacWindowState.self) private var window
+    @State private var trash = DriveLoad<[DriveFile]>()
+    private var files: [DriveFile] { trash.value ?? [] }
     @State private var selection: Set<Int> = []
     @State private var confirmEmpty = false
     @State private var confirmDelete: [Int]?
@@ -35,9 +36,11 @@ struct MacDriveTrash: View {
                 }
             }
             .overlay {
-                if loaded && files.isEmpty {
+                if trash.failed {
+                    DriveLoadFailure(showingPrevious: !files.isEmpty) { Task { await load() } }
+                } else if trash.value != nil && files.isEmpty {
                     ContentUnavailableView("No Deleted Files", systemImage: "trash")
-                } else if !loaded {
+                } else if trash.value == nil {
                     ProgressView()
                 }
             }
@@ -46,7 +49,8 @@ struct MacDriveTrash: View {
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("Recover", systemImage: "arrow.uturn.backward") {
-                        change(Array(selection)) { try await client.restore(Array(selection)) }
+                        let ids = Array(selection)
+                        change(ids) { try await client.restore(ids) }
                     }
                     .help("Recover")
                     .disabled(selection.isEmpty)
@@ -68,13 +72,13 @@ struct MacDriveTrash: View {
                 Text("This can’t be undone.")
             }
             .changeFailedAlert($changeFailed)
-            .task { await load() }
+            .task(id: client.host) { trash.clear(); selection = []; await load() }
+            .onChange(of: window.filesRefresh) { Task { await load() } }
         }
     }
 
     private func load() async {
-        if let fresh = try? await client.trash() { files = fresh }
-        loaded = true
+        if await trash.load({ try await client.trash() }) { selection.formIntersection(files.map(\.id)) }
     }
 
     private func change(_ ids: [Int], _ op: @escaping () async throws -> Void) {
@@ -82,7 +86,7 @@ struct MacDriveTrash: View {
             do {
                 try await op()
                 let gone = Set(ids)
-                withAnimation { files.removeAll { gone.contains($0.id) } }
+                withAnimation { trash.update { $0.removeAll { gone.contains($0.id) } } }
                 selection.subtract(gone)
             } catch {
                 changeFailed = true

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stop only containers created by this queue. A service restart also recovers
+# their manifests, including any complete frames left by the worker.
+set -eu
+for attempt in 1 2 3 4; do
+    names=$(docker ps -a --filter label=atlas.render.managed=1 --format '{{.Names}}')
+    jobs=$(printf '%s\n' "$names" | grep -E '^atlas-job-[0-9a-f]{32}$' || true)
+    test -n "$jobs" || break
+    test "$attempt" -lt 4 || exit 1
+    for id in $jobs; do
+        docker rm -f "$id" || true
+    done
+    sleep 1
+done
+lease=/var/lib/atlas-render/ml.lease
+if test -f "$lease"; then
+    systemctl --no-ask-password start atlas-ml.service
+    systemctl is-active --quiet atlas-ml.service
+    rm -f "$lease"
+fi

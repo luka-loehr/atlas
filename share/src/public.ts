@@ -123,14 +123,12 @@ async function creating(env: Env, id: string): Promise<Progress | "unknown" | nu
 /** What the "being created" page polls. `ready` → load the gallery. */
 async function status(env: Env, id: string): Promise<Response> {
   const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" };
+  const gone = (status: 404 | 410) => new Response(JSON.stringify({ gone: true }), { status, headers });
   const m = await loadManifest(env.SHARES, id);
-  if (m) {
-    if (!isLive(m, now())) return new Response(JSON.stringify({ gone: true }), { status: 410, headers });
-    return new Response(JSON.stringify({ ready: true }), { headers });
-  }
+  if (m) return isLive(m, now()) ? new Response(JSON.stringify({ ready: true }), { headers }) : gone(410);
   const p = await creating(env, id);
-  if (!p) return new Response(JSON.stringify({ gone: true }), { status: 404, headers });
-  if (p !== "unknown" && !isLive(p, now())) return new Response(JSON.stringify({ gone: true }), { status: 410, headers });
+  if (!p) return gone(404);
+  if (p !== "unknown" && !isLive(p, now())) return gone(410);
   return new Response(JSON.stringify(progressView(p)), { headers });
 }
 

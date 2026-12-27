@@ -43,7 +43,7 @@ pub(crate) fn probe() -> Option<&'static str> {
             Err(_) => continue, // e.g. tailnet DNS not available right now
         };
         for addr in addrs {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(700)).is_ok() {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
                 return Some(route);
             }
         }
@@ -108,8 +108,11 @@ pub(crate) fn shq(s: &str) -> String {
 }
 
 /// atlas must be up — wake it if it is asleep.
+///
+/// Falls back to `ssh true` when direct kernel TCP probing is unavailable
+/// (e.g. userspace Tailscale via `ProxyCommand tailscale nc`).
 pub(crate) fn ensure_up() {
-    if probe().is_some() {
+    if probe().is_some() || ssh_ok("true") {
         return;
     }
     println!("{DIM}atlas is asleep — waking it ...{RESET}");

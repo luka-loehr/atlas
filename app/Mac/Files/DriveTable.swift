@@ -77,7 +77,7 @@ struct DriveTable: View {
         }
         .onKeyPress(.space) {
             guard let row = rows.first(where: { selection.contains($0.id) }), let file = row.file else { return .ignored }
-            transfer.quickLook(file, among: rows.compactMap(\.file), client: client)
+            transfer.quickLook(file, client: client)
             return .handled
         }
     }

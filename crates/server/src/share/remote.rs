@@ -364,6 +364,54 @@ async fn read_full(file: &mut tokio::fs::File, buf: &mut [u8]) -> Result<usize> 
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn resume_uses_remote_size_even_with_an_empty_head_body() {
+        use axum::{Router, routing::get};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let puts = Arc::new(AtomicUsize::new(0));
+        let counter = puts.clone();
+        let app = Router::new().route(
+            "/api/shares/sample/files/t/item",
+            get(|| async { "already here" }).put(move || async move {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = std::env::temp_dir().join(super::super::new_id().unwrap());
+        fs::create_dir(&root).unwrap();
+        let remote = Remote {
+            root: root.clone(),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            token: "test".into(),
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let path = root.join("share-resume");
+        for (contents, expected_puts) in [("already here", 0), ("changed", 1), ("", 2)] {
+            tokio::fs::write(&path, contents).await.unwrap();
+            remote
+                .put_file(
+                    "sample",
+                    "t",
+                    "item",
+                    &path,
+                    "text/plain",
+                    contents.len() as u64,
+                    &|_| {},
+                )
+                .await
+                .unwrap();
+            tokio::fs::remove_file(&path).await.unwrap();
+            assert_eq!(puts.load(Ordering::Relaxed), expected_puts);
+        }
+        server.abort();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn daily_budget_caps_class_a_class_b_and_bytes_and_resets_next_day() {
         let mut b = DailyBudget::new();

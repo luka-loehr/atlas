@@ -9,7 +9,7 @@ struct DriveMoveSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var path: [DriveCrumb] = []
-    @State private var folders: [DriveFolder] = []
+    @State private var destination = DriveLoad<DriveListing>()
 
     private var movingFolders: Set<Int> { Set(moving.compactMap { $0.folder?.id }) }
 
@@ -29,7 +29,7 @@ struct DriveMoveSheet: View {
             .font(.callout)
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
-            List(folders.filter { !movingFolders.contains($0.id) }) { f in
+            List((destination.value?.folders ?? []).filter { !movingFolders.contains($0.id) }) { f in
                 Button { path.append(DriveCrumb(id: f.id, name: f.name)) } label: {
                     HStack {
                         Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable().frame(width: 18, height: 18)
@@ -42,6 +42,13 @@ struct DriveMoveSheet: View {
                 .buttonStyle(.plain)
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
+            .overlay {
+                if destination.failed {
+                    DriveLoadFailure { Task { await load() } }
+                } else if destination.value == nil {
+                    ProgressView()
+                }
+            }
             .padding(.horizontal, 20)
             HStack {
                 Spacer()
@@ -52,10 +59,16 @@ struct DriveMoveSheet: View {
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
+                .disabled(destination.value == nil || destination.loading)
             }
             .padding(20)
         }
         .frame(width: 440, height: 420)
-        .task(id: path) { folders = (try? await client.list(folder: path.last?.id))?.folders ?? [] }
+        .task(id: path) { await load() }
+    }
+
+    private func load() async {
+        let target = path.last?.id
+        await destination.load(reset: true) { try await client.list(folder: target) }
     }
 }

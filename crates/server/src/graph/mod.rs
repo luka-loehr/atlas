@@ -62,7 +62,7 @@ pub(crate) fn merge_graph_hit(
 /// query's parsed `person_ids` and/or `query_text` (via `mentions` edges,
 /// shared `life_events`, and event title/summary matches).
 ///
-/// Designed to be called directly from `/v1/photos/search` to boost results
+/// Designed to be called directly from `/v1/search` to boost results
 /// with relationship and event context.
 pub async fn asset_ids_for_graph_query(
     pool: &Pool,
@@ -76,6 +76,35 @@ pub async fn asset_ids_for_graph_query(
     }
 
     let c = pool.get().await?;
+    graph_hits(&c, trimmed, person_ids, limit).await
+}
+
+/// Run in parallel with the structured search when a spare client is
+/// available. Under load, pipeline on the active client instead of waiting
+/// for another search to release a client it is still using.
+pub(crate) async fn search_boosts(
+    pool: &Pool,
+    active: &deadpool_postgres::Object,
+    query_text: &str,
+    person_ids: &[i64],
+    limit: usize,
+) -> Result<Vec<GraphAssetHit>> {
+    let trimmed = query_text.trim();
+    if limit == 0 || (trimmed.is_empty() && person_ids.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let mut timeouts = pool.timeouts();
+    timeouts.wait = Some(std::time::Duration::ZERO);
+    let spare = pool.timeout_get(&timeouts).await.ok();
+    graph_hits(spare.as_ref().unwrap_or(active), trimmed, person_ids, limit).await
+}
+
+async fn graph_hits(
+    c: &deadpool_postgres::Object,
+    trimmed: &str,
+    person_ids: &[i64],
+    limit: usize,
+) -> Result<Vec<GraphAssetHit>> {
     let sql_limit = limit.min(500) as i64;
     let mut scores: HashMap<String, (f32, &'static str)> = HashMap::new();
 

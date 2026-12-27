@@ -109,7 +109,7 @@ pub async fn run(cfg: &Config, pool: &Pool, paths: &[PathBuf]) -> Result<()> {
             let existing = c
                 .query_opt(
                     "SELECT id, hash FROM drive_files
-                     WHERE folder_id IS NOT DISTINCT FROM $1 AND name = $2 AND trashed_at IS NULL",
+                     WHERE (folder_id = $1 OR ($1 IS NULL AND folder_id IS NULL)) AND name = $2 AND trashed_at IS NULL",
                     &[&folder, &name],
                 )
                 .await?;

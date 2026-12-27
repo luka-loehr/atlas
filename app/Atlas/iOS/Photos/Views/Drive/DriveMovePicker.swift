@@ -49,12 +49,12 @@ private struct DriveMoveLevel: View {
     let title: String
     let move: (Int?) async -> Void
 
-    @State private var folders: [DriveFolder] = []
+    @State private var destination = DriveLoad<DriveListing>()
     @State private var busy = false
 
     var body: some View {
         List {
-            ForEach(folders.filter { !isMoving($0) }) { f in
+            ForEach((destination.value?.folders ?? []).filter { !isMoving($0) }) { f in
                 NavigationLink(value: DriveCrumb(id: f.id, name: f.name)) {
                     Label(f.name, systemImage: "folder.fill")
                         .lineLimit(1)
@@ -62,6 +62,13 @@ private struct DriveMoveLevel: View {
             }
         }
         .listStyle(.insetGrouped)
+        .overlay {
+            if destination.failed {
+                DriveLoadFailure { Task { await load() } }
+            } else if destination.value == nil {
+                ProgressView()
+            }
+        }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -73,10 +80,15 @@ private struct DriveMoveLevel: View {
                         busy = true
                         Task { await move(folder); busy = false }
                     }
+                    .disabled(destination.value == nil || destination.loading)
                 }
             }
         }
-        .task { folders = (try? await client.list(folder: folder))?.folders ?? [] }
+        .task { await load() }
+    }
+
+    private func load() async {
+        await destination.load(reset: true) { try await client.list(folder: folder) }
     }
 
     private func isMoving(_ f: DriveFolder) -> Bool {

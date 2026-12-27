@@ -2,6 +2,7 @@
 
 use atlas_common::models::{BucketInfo, BucketKind, CreateBucketRequest};
 use atlas_common::validate::is_valid_bucket_name;
+use chrono::{DateTime, Utc};
 use tokio_postgres::Row;
 
 use crate::iam::Principal;
@@ -27,11 +28,11 @@ pub async fn list_buckets(app: &App, principal: &Principal) -> ApiResult<Vec<Buc
     let rows = c
         .query(
             "SELECT b.name, b.kind, b.owner_account_id,
-                    count(o.key) FILTER (WHERE o.trashed_at IS NULL) AS object_count,
-                    coalesce(sum(o.size_bytes) FILTER (WHERE o.trashed_at IS NULL), 0)::bigint AS total_bytes,
+                    count(o.key) AS object_count,
+                    coalesce(sum(o.size_bytes), 0)::bigint AS total_bytes,
                     b.quota_bytes, b.public_read, b.created_at
                FROM buckets b
-               LEFT JOIN objects o ON o.bucket = b.name
+               LEFT JOIN objects o ON o.bucket = b.name AND o.trashed_at IS NULL
               GROUP BY b.name
               ORDER BY b.name ASC",
             &[],
@@ -50,11 +51,11 @@ pub async fn get_bucket(app: &App, principal: &Principal, name: &str) -> ApiResu
     let row = c
         .query_opt(
             "SELECT b.name, b.kind, b.owner_account_id,
-                    count(o.key) FILTER (WHERE o.trashed_at IS NULL) AS object_count,
-                    coalesce(sum(o.size_bytes) FILTER (WHERE o.trashed_at IS NULL), 0)::bigint AS total_bytes,
+                    count(o.key) AS object_count,
+                    coalesce(sum(o.size_bytes), 0)::bigint AS total_bytes,
                     b.quota_bytes, b.public_read, b.created_at
                FROM buckets b
-               LEFT JOIN objects o ON o.bucket = b.name
+               LEFT JOIN objects o ON o.bucket = b.name AND o.trashed_at IS NULL
               WHERE b.name = $1
               GROUP BY b.name",
             &[&name],
@@ -64,15 +65,36 @@ pub async fn get_bucket(app: &App, principal: &Principal, name: &str) -> ApiResu
     Ok(bucket_from_row(&row))
 }
 
-pub async fn bucket_exists(app: &App, name: &str) -> ApiResult<Option<BucketKind>> {
+/// S3 lists names and creation times only. The JSON endpoints above also need
+/// live object counts and sizes, which require scanning the object catalog.
+pub(crate) async fn list_bucket_names(
+    app: &App,
+    principal: &Principal,
+) -> ApiResult<Vec<(String, DateTime<Utc>)>> {
+    principal.require_scope("read")?;
     let c = app.pool.get().await?;
-    let row = c
-        .query_opt("SELECT kind FROM buckets WHERE name = $1", &[&name])
+    let rows = c
+        .query("SELECT name, created_at FROM buckets ORDER BY name", &[])
         .await?;
-    Ok(row.map(|r| {
-        let s: String = r.get(0);
-        BucketKind::parse(&s).unwrap_or(BucketKind::General)
-    }))
+    Ok(rows
+        .iter()
+        .filter(|r| principal.can_access_bucket(r.get(0)))
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+pub(crate) async fn require_bucket(
+    app: &App,
+    principal: &Principal,
+    name: &str,
+    scope: &str,
+) -> ApiResult<()> {
+    principal.require_bucket(name, scope)?;
+    let c = app.pool.get().await?;
+    c.query_opt("SELECT 1 FROM buckets WHERE name = $1", &[&name])
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(())
 }
 
 pub async fn create_bucket(

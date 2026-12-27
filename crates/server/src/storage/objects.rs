@@ -26,8 +26,8 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::bridge::{ingest_media_bucket_object, sync_files_object_to_drive};
-use super::buckets::{bucket_exists, enforce_quotas};
-use crate::drive::mime_for;
+use super::buckets::{enforce_quotas, require_bucket};
+use crate::drive::{SNIPPET_CHARS, mime_for};
 use crate::iam::Principal;
 use crate::{ApiError, ApiResult, App, util};
 
@@ -517,9 +517,6 @@ pub async fn commit_object_from_temp(
 ) -> ApiResult<PutObjectResponse> {
     let key = normalize_object_key(raw_key).ok_or(ApiError::BadRequest("invalid object key"))?;
     principal.require_bucket(bucket, "write")?;
-    let Some(_kind) = bucket_exists(app, bucket).await? else {
-        return Err(ApiError::NotFound);
-    };
     enforce_quotas(app, principal, bucket, size).await?;
 
     let content_type = content_type_override
@@ -545,21 +542,57 @@ pub async fn commit_object_from_temp(
     }
     let _ = tokio::fs::remove_file(temp_path).await;
 
-    // 3. If bucket == "files", sync into `drive_folders` + `drive_files` + text extraction queue
+    store_object(
+        app,
+        principal,
+        PutObjectResponse {
+            bucket: bucket.to_string(),
+            key,
+            size: size as i64,
+            etag: etag.to_string(),
+            sha256: sha256.to_string(),
+            content_type,
+            asset_id,
+            drive_file_id: None,
+        },
+        custom_metadata,
+    )
+    .await
+}
+
+/// Uploads and copies must commit their Drive row, extraction job and catalog
+/// entry together. Reclaim a replaced blob only after that commit succeeds.
+async fn store_object(
+    app: &App,
+    principal: &Principal,
+    object: PutObjectResponse,
+    custom_metadata: BTreeMap<String, String>,
+) -> ApiResult<PutObjectResponse> {
     let now = Utc::now();
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
+    let PutObjectResponse {
+        bucket,
+        key,
+        size,
+        etag,
+        sha256,
+        content_type,
+        asset_id,
+        ..
+    } = &object;
     let drive_file_id = if bucket == "files" {
-        sync_files_object_to_drive(app, &key, sha256, size as i64, &content_type, now).await?
+        sync_files_object_to_drive(&c, key, sha256, *size, content_type, now).await?
     } else {
         None
     };
 
     let meta_json =
         serde_json::to_value(&custom_metadata).unwrap_or(Value::Object(Default::default()));
-    let c = app.pool.get().await?;
     let prev_sha: Option<String> = c
         .query_opt(
             "SELECT sha256 FROM objects WHERE bucket = $1 AND key = $2",
-            &[&bucket, &key],
+            &[bucket, key],
         )
         .await?
         .map(|r| r.get(0));
@@ -582,37 +615,35 @@ pub async fn commit_object_from_temp(
                trashed_at = NULL,
                updated_at = EXCLUDED.updated_at",
         &[
-            &bucket,
-            &key,
-            &sha256,
-            &etag,
-            &(size as i64),
-            &content_type,
+            bucket,
+            key,
+            sha256,
+            etag,
+            size,
+            content_type,
             &meta_json,
-            &asset_id,
+            asset_id,
             &drive_file_id,
             &principal.account_id,
             &now,
         ],
     )
     .await?;
-    drop(c);
+    c.commit().await?;
+    drop(conn);
+    if drive_file_id.is_some() {
+        app.jobs_wake.notify_waiters();
+    }
 
     if let Some(old) = prev_sha
-        && old != sha256
+        && &old != sha256
     {
         gc_unreferenced_blobs(app, &[old]).await?;
     }
 
     Ok(PutObjectResponse {
-        bucket: bucket.to_string(),
-        key,
-        size: size as i64,
-        etag: etag.to_string(),
-        sha256: sha256.to_string(),
-        content_type,
-        asset_id,
         drive_file_id,
+        ..object
     })
 }
 
@@ -625,10 +656,7 @@ pub async fn put_object_streaming(
     body: Body,
 ) -> ApiResult<PutObjectResponse> {
     let key = normalize_object_key(raw_key).ok_or(ApiError::BadRequest("invalid object key"))?;
-    principal.require_bucket(bucket, "write")?;
-    if bucket_exists(app, bucket).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
+    require_bucket(app, principal, bucket, "write").await?;
 
     let meta = extract_custom_metadata(headers)?;
     let sig_ctx = resolve_chunk_sig_context(app, headers).await?;
@@ -848,6 +876,18 @@ pub struct ListParams {
     pub search_query: Option<String>,
 }
 
+/// UTF-8 byte order follows Unicode scalar order. Increment the last scalar
+/// with a successor, skipping the surrogate gap. None means unbounded.
+fn prefix_end(prefix: &str) -> Option<String> {
+    for (i, ch) in prefix.char_indices().rev() {
+        if ch != char::MAX {
+            let next = char::from_u32(ch as u32 + 1).unwrap_or('\u{e000}');
+            return Some(format!("{}{next}", &prefix[..i]));
+        }
+    }
+    None
+}
+
 /// Lists objects in `bucket` using S3 `ListObjectsV2` semantics (`prefix`, `delimiter`,
 /// `start_after`/cursor, `max_keys`) plus optional `q` full-text/key search.
 pub async fn list_objects(
@@ -856,10 +896,7 @@ pub async fn list_objects(
     bucket: &str,
     params: ListParams,
 ) -> ApiResult<ListObjectsResponse> {
-    principal.require_bucket(bucket, "read")?;
-    if bucket_exists(app, bucket).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
+    require_bucket(app, principal, bucket, "read").await?;
 
     let max_keys = params.max_keys.clamp(1, 1000);
     let prefix = params.prefix.trim_start_matches('/').to_string();
@@ -884,7 +921,7 @@ pub async fn list_objects(
         let rows = c
             .query(
                 &format!(
-                    "SELECT {OBJECT_COLS}, df.text
+                    "SELECT {OBJECT_COLS}, left(df.text, {SNIPPET_CHARS})
                        FROM objects o
                        LEFT JOIN drive_files df ON df.id = o.drive_file_id
                       WHERE o.bucket = $1
@@ -937,8 +974,8 @@ pub async fn list_objects(
                       WHERE o.bucket = $1
                         AND o.trashed_at IS NULL
                         AND o.key LIKE $2
-                        AND o.key > $3
-                      ORDER BY o.key ASC
+                        AND o.key ~>~ $3
+                      ORDER BY o.key USING ~<~
                       LIMIT $4"
                 ),
                 &[&bucket, &prefix_like, &after, &fetch],
@@ -961,59 +998,82 @@ pub async fn list_objects(
         });
     };
 
-    // Delimiter mode (typically `/`): fold keys under common prefixes up to `max_keys` combined entries.
+    // Page over visible entries. A query per directory costs a round trip
+    // and DISTINCT over all matching keys scans the entire bucket each page.
+    // Instead take at most max_keys + 1 seeks in objects_prefix_idx using
+    // text_pattern_ops byte order. A file advances by chr(1), the smallest
+    // scalar in Postgres text. A directory skips its entire range (a/ -> a0).
+    // For an all-U+10FFFF delimiter there is no suffix upper bound, so the
+    // starts_with filter skips that group in the index scan.
+    let delimiter_end = prefix_end(delim);
+    let common = after
+        .strip_prefix(&prefix)
+        .and_then(|tail| tail.find(delim))
+        .map(|i| &after[..prefix.len() + i + delim.len()]);
+    let initial = common.unwrap_or(&after);
+    let resume = if common.is_some() {
+        prefix_end(initial).unwrap_or_else(|| initial.to_owned())
+    } else {
+        format!("{initial}\u{1}")
+    };
     let rows = c
         .query(
             &format!(
-                "SELECT {OBJECT_COLS}
-                   FROM objects o
-                  WHERE o.bucket = $1
-                    AND o.trashed_at IS NULL
-                    AND o.key LIKE $2
-                    AND o.key > $3
-                  ORDER BY o.key ASC
-                  LIMIT 10000"
+                "WITH RECURSIVE page(entry, grouped, resume, depth) AS (
+                     SELECT $3::text, $8::boolean, $9::text, 0
+                     UNION ALL
+                     SELECT CASE WHEN cut = 0 THEN key
+                                 ELSE left(key, length($4) + cut + length($5) - 1) END,
+                            cut > 0,
+                            CASE WHEN cut = 0 THEN key || chr(1)
+                                 ELSE left(key, length($4) + cut - 1) || $7::text END,
+                            depth + 1
+                       FROM page p
+                       CROSS JOIN LATERAL (
+                           SELECT key, strpos(substr(key, length($4) + 1), $5) AS cut
+                             FROM objects
+                            WHERE bucket = $1 AND trashed_at IS NULL
+                              AND key LIKE $2 AND key ~>=~ p.resume
+                              AND (NOT p.grouped OR NOT starts_with(key, p.entry))
+                            ORDER BY key USING ~<~ LIMIT 1
+                       ) next_key
+                      WHERE p.depth < $6
+                 )
+                 SELECT {OBJECT_COLS}, p.entry, p.grouped
+                   FROM page p
+                   LEFT JOIN objects o ON NOT p.grouped AND o.bucket = $1
+                          AND o.key = p.entry AND o.trashed_at IS NULL
+                  WHERE p.depth > 0 ORDER BY p.depth"
             ),
-            &[&bucket, &prefix_like, &after],
+            &[
+                &bucket,
+                &prefix_like,
+                &initial,
+                &prefix,
+                &delim,
+                &((max_keys + 1) as i32),
+                &delimiter_end.as_deref().unwrap_or(delim),
+                &common.is_some(),
+                &resume,
+            ],
         )
         .await?;
-
-    let mut common_set = BTreeSet::new();
+    let mut common_prefixes = Vec::new();
     let mut objects = Vec::new();
-    let mut is_truncated = false;
-    let mut next_cursor = None;
-
-    for r in &rows {
-        let key: &str = r.get(1);
-        let rest = key.strip_prefix(&prefix).unwrap_or(key);
-        if let Some(idx) = rest.find(delim.as_str()) {
-            let cp = format!("{prefix}{}", &rest[..idx + delim.len()]);
-            if !common_set.contains(&cp) {
-                if common_set.len() + objects.len() >= max_keys {
-                    is_truncated = true;
-                    next_cursor = Some(cp);
-                    break;
-                }
-                common_set.insert(cp);
-            }
+    for row in rows.iter().take(max_keys) {
+        if row.get("grouped") {
+            common_prefixes.push(row.get("entry"));
         } else {
-            if common_set.len() + objects.len() >= max_keys {
-                is_truncated = true;
-                next_cursor = objects
-                    .last()
-                    .map(|o: &ObjectInfo| o.key.clone())
-                    .or_else(|| common_set.iter().next_back().cloned());
-                break;
-            }
-            objects.push(object_from_row(r));
+            objects.push(object_from_row(row));
         }
     }
-
+    let is_truncated = rows.len() > max_keys;
+    let next_cursor = is_truncated.then(|| rows[max_keys - 1].get("entry"));
     Ok(ListObjectsResponse {
         bucket: bucket.to_string(),
         prefix,
         delimiter: Some(delim.clone()),
-        common_prefixes: common_set.into_iter().collect(),
+        common_prefixes,
         objects,
         is_truncated,
         next_cursor,
@@ -1034,9 +1094,6 @@ pub async fn copy_object(
     let dst_key =
         normalize_object_key(raw_dst_key).ok_or(ApiError::BadRequest("invalid destination key"))?;
     principal.require_bucket(dst_bucket, "write")?;
-    if bucket_exists(app, dst_bucket).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
     enforce_quotas(app, principal, dst_bucket, src_info.size.max(0) as u64).await?;
 
     let src_disk = resolve_object_disk_path(app, &src_info).await?;
@@ -1069,68 +1126,23 @@ pub async fn copy_object(
         None
     };
 
-    let now = Utc::now();
-    let drive_file_id = if dst_bucket == "files" {
-        sync_files_object_to_drive(
-            app,
-            &dst_key,
-            &src_info.sha256,
-            src_info.size,
-            &src_info.content_type,
-            now,
-        )
-        .await?
-    } else {
-        None
-    };
-
     let meta = metadata_override.unwrap_or(src_info.metadata);
-    let meta_json = serde_json::to_value(&meta).unwrap_or(Value::Object(Default::default()));
-
-    let c = app.pool.get().await?;
-    c.execute(
-        "INSERT INTO objects (
-            bucket, key, sha256, etag, size_bytes, content_type,
-            custom_metadata, asset_id, drive_file_id, owner_account_id, trashed_at, updated_at
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11)
-         ON CONFLICT (bucket, key) DO UPDATE
-           SET sha256 = EXCLUDED.sha256,
-               etag = EXCLUDED.etag,
-               size_bytes = EXCLUDED.size_bytes,
-               content_type = EXCLUDED.content_type,
-               custom_metadata = EXCLUDED.custom_metadata,
-               asset_id = EXCLUDED.asset_id,
-               drive_file_id = EXCLUDED.drive_file_id,
-               owner_account_id = EXCLUDED.owner_account_id,
-               trashed_at = NULL,
-               updated_at = EXCLUDED.updated_at",
-        &[
-            &dst_bucket,
-            &dst_key,
-            &src_info.sha256,
-            &src_info.etag,
-            &src_info.size,
-            &src_info.content_type,
-            &meta_json,
-            &asset_id,
-            &drive_file_id,
-            &principal.account_id,
-            &now,
-        ],
+    store_object(
+        app,
+        principal,
+        PutObjectResponse {
+            bucket: dst_bucket.to_string(),
+            key: dst_key,
+            size: src_info.size,
+            etag: src_info.etag,
+            sha256: src_info.sha256,
+            content_type: src_info.content_type,
+            asset_id,
+            drive_file_id: None,
+        },
+        meta,
     )
-    .await?;
-
-    Ok(PutObjectResponse {
-        bucket: dst_bucket.to_string(),
-        key: dst_key,
-        size: src_info.size,
-        etag: src_info.etag,
-        sha256: src_info.sha256,
-        content_type: src_info.content_type,
-        asset_id,
-        drive_file_id,
-    })
+    .await
 }
 
 /// Deletes one or more objects from `bucket`, syncing `drive_files` if `bucket == "files"`,
@@ -1153,7 +1165,8 @@ pub async fn delete_objects(
         return Ok(vec![]);
     }
 
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     let rows = c
         .query(
             "DELETE FROM objects
@@ -1184,7 +1197,8 @@ pub async fn delete_objects(
         c.execute("DELETE FROM drive_files WHERE id = ANY($1)", &[&drive_ids])
             .await?;
     }
-    drop(c);
+    c.commit().await?;
+    drop(conn);
 
     gc_unreferenced_blobs(app, &candidate_hashes).await?;
     Ok(deleted_keys)
@@ -1221,36 +1235,22 @@ pub async fn gc_unreferenced_blobs(app: &App, hashes: &[String]) -> ApiResult<()
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/aws_chunked.rs"]
+mod aws_chunked;
+
+#[cfg(test)]
 mod tests {
+    use super::aws_chunked::build_signed_aws_chunked;
     use super::*;
     use atlas_common::crypto::{md5_hex, sha256_hex};
     use bytes::Bytes;
 
-    fn sign_chunk(ctx: &ChunkSigContext<'_>, prev_sig: &str, payload: &[u8]) -> String {
-        let sts = format!(
-            "AWS4-HMAC-SHA256-PAYLOAD\n{}\n{}\n{}\n{}\n{}",
-            ctx.amz_date,
-            ctx.scope_str,
-            prev_sig,
-            EMPTY_SHA256,
-            sha256_hex(payload)
-        );
-        hex_encode(&hmac_sha256(ctx.signing_key, sts.as_bytes()))
-    }
-
-    fn build_signed_aws_chunked(ctx: &ChunkSigContext<'_>, chunks: &[&[u8]]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut prev = ctx.seed_signature.to_ascii_lowercase();
-        for c in chunks {
-            let sig = sign_chunk(ctx, &prev, c);
-            out.extend_from_slice(format!("{:x};chunk-signature={sig}\r\n", c.len()).as_bytes());
-            out.extend_from_slice(c);
-            out.extend_from_slice(b"\r\n");
-            prev = sig;
-        }
-        let final_sig = sign_chunk(ctx, &prev, b"");
-        out.extend_from_slice(format!("0;chunk-signature={final_sig}\r\n\r\n").as_bytes());
-        out
+    #[test]
+    fn directory_range_bound_handles_unicode() {
+        assert_eq!(prefix_end("a/").as_deref(), Some("a0"));
+        assert_eq!(prefix_end("é\u{d7ff}").as_deref(), Some("é\u{e000}"));
+        assert_eq!(prefix_end("x\u{10ffff}").as_deref(), Some("y"));
+        assert!(prefix_end("\u{10ffff}").is_none());
     }
 
     fn fragmented_body(raw: &[u8], frame_size: usize) -> Body {

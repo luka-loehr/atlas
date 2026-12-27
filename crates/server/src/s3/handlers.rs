@@ -65,7 +65,7 @@ pub async fn list_buckets(
     uri: Uri,
 ) -> Response {
     let req_id = new_request_id();
-    match buckets::list_buckets(&app, &p).await {
+    match buckets::list_bucket_names(&app, &p).await {
         Ok(list) => xml::xml_response(
             StatusCode::OK,
             xml::render_list_buckets(&list, &p.account_id),
@@ -83,7 +83,7 @@ pub async fn head_bucket(
     uri: Uri,
 ) -> Response {
     let req_id = new_request_id();
-    match buckets::get_bucket(&app, &p, &bucket).await {
+    match buckets::require_bucket(&app, &p, &bucket, "read").await {
         Ok(_) => {
             let mut resp = StatusCode::OK.into_response();
             if let Ok(v) = HeaderValue::from_str(&app.cfg.s3_region) {
@@ -146,7 +146,7 @@ pub async fn get_bucket(
     let q = query_map(&uri);
 
     if q.contains_key("location") {
-        if let Err(e) = buckets::get_bucket(&app, &p, &bucket).await {
+        if let Err(e) = buckets::require_bucket(&app, &p, &bucket, "read").await {
             return xml::api_error_to_s3(e, uri.path(), &req_id, true);
         }
         let body = format!(
@@ -159,7 +159,7 @@ pub async fn get_bucket(
     }
 
     if q.contains_key("versioning") {
-        if let Err(e) = buckets::get_bucket(&app, &p, &bucket).await {
+        if let Err(e) = buckets::require_bucket(&app, &p, &bucket, "read").await {
             return xml::api_error_to_s3(e, uri.path(), &req_id, true);
         }
         let body = format!(

@@ -530,7 +530,6 @@ final class VideoSurface: NSView {
     }
 
     var canPictureInPicture: Bool { pip != nil }
-    var inPictureInPicture: Bool { pip?.isPictureInPictureActive ?? false }
 
     func togglePictureInPicture() {
         guard let pip else { return }

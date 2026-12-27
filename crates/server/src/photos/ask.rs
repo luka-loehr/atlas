@@ -16,7 +16,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use tokio_postgres::types::Json as PgJson;
 
 use super::VISIBLE;
 use super::search::lexicon::cached as cached_lexicon;
@@ -739,12 +739,10 @@ pub(crate) fn parse_question(query: &str, lexicon: &Lexicon, today: NaiveDate) -
 /// `asset_transcripts.segments` JSONB, falling back to `full_text` when no
 /// structured segments are available.
 pub(crate) fn match_transcript_segment(
-    segments_json: &Value,
+    segments: &[TranscriptSegment],
     full_text: &str,
     query: &str,
 ) -> (Option<String>, Option<f64>) {
-    let segments: Vec<TranscriptSegment> =
-        serde_json::from_value(segments_json.clone()).unwrap_or_default();
     let q_folded = fold(query);
     let q_tokens: Vec<String> = q_folded
         .split_whitespace()
@@ -756,7 +754,7 @@ pub(crate) fn match_transcript_segment(
         let mut best: Option<(usize, usize, f64, String)> = None;
         let q_phrase = q_tokens.join(" ");
 
-        for seg in &segments {
+        for seg in segments {
             let seg_clean = seg.text.split_whitespace().collect::<Vec<_>>().join(" ");
             if seg_clean.is_empty() {
                 continue;
@@ -793,78 +791,9 @@ pub(crate) fn match_transcript_segment(
         }
     }
 
-    let fallback = extract_snippet(full_text, query);
-    let first_ts = segments
-        .iter()
-        .find(|s| !s.text.trim().is_empty())
-        .map(|s| s.start_s.max(0.0));
-    (fallback, first_ts)
-}
-
-/// Extracts a compact UTF-8 snippet (~60 chars each side) around the best
-/// match of `query` in `text`.
-pub(crate) fn extract_snippet(text: &str, query: &str) -> Option<String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let capped = if trimmed.len() > 262_144 {
-        let mut end = 262_144;
-        while !trimmed.is_char_boundary(end) {
-            end -= 1;
-        }
-        &trimmed[..end]
-    } else {
-        trimmed
-    };
-
-    let lower_haystack = capped.to_lowercase();
-    let query_trimmed = query.trim();
-
-    let found = if !query_trimmed.is_empty() {
-        let lower_query = query_trimmed.to_lowercase();
-        if let Some(byte_pos) = lower_haystack.find(&lower_query) {
-            Some((byte_pos, lower_query.chars().count()))
-        } else {
-            let mut tokens: Vec<String> = lower_query
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .collect();
-            tokens.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
-            tokens.into_iter().find_map(|tok| {
-                lower_haystack
-                    .find(&tok)
-                    .map(|pos| (pos, tok.chars().count()))
-            })
-        }
-    } else {
-        None
-    };
-
-    let (start_char, take_chars) = match found {
-        Some((byte_pos, needle_chars)) => {
-            let char_before = lower_haystack[..byte_pos].chars().count();
-            let start = char_before.saturating_sub(60);
-            let take = (char_before - start) + needle_chars + 60;
-            (start, take)
-        }
-        None => (0, 140),
-    };
-
-    let mut iter = capped.chars().skip(start_char);
-    let raw_slice: String = iter.by_ref().take(take_chars).collect();
-    let has_more = iter.next().is_some() || capped.len() < trimmed.len();
-    let normalized = raw_slice.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "{}{}{}",
-        if start_char > 0 { "…" } else { "" },
-        normalized,
-        if has_more { "…" } else { "" },
-    ))
+    // A full-text hit may have no corresponding timestamped segment.
+    // The start of the recording would be a misleading citation.
+    (util::context_snippet(full_text, query, Some(140)), None)
 }
 
 fn truncate_snippet(text: &str, max_chars: usize) -> String {
@@ -1688,8 +1617,8 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
     // 7. Apply OCR hits
     for row in &ocr_rows {
         let asset_id: String = row.get(0);
-        let ocr_text: String = row.get(1);
-        let snippet = extract_snippet(&ocr_text, &text_query).map(|s| (s, 2, None));
+        let ocr_text: &str = row.get(1);
+        let snippet = util::context_snippet(ocr_text, &text_query, Some(140)).map(|s| (s, 2, None));
         evidence
             .entry(asset_id)
             .or_default()
@@ -1699,10 +1628,15 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
     // 8. Apply video transcript hits with timestamped segments
     for row in &transcript_rows {
         let asset_id: String = row.get(0);
-        let full_text: String = row.get(1);
-        let segments_json: Value = row.get(2);
+        let full_text: &str = row.get(1);
+        // Decode JSONB once, directly into segments. Legacy malformed
+        // segment arrays can still use the full-text excerpt.
+        let segments = row
+            .try_get::<_, PgJson<Vec<TranscriptSegment>>>(2)
+            .map(|s| s.0)
+            .unwrap_or_default();
         let rank: f32 = row.get(3);
-        let (snippet_text, ts) = match_transcript_segment(&segments_json, &full_text, &text_query);
+        let (snippet_text, ts) = match_transcript_segment(&segments, full_text, &text_query);
         let snippet = snippet_text.map(|s| (s, 3, ts));
         let weight = (0.92 + (rank.clamp(0.0, 1.0) * 0.08)).min(1.0);
         evidence
@@ -1714,8 +1648,9 @@ pub async fn run_ask(app: &App, raw_query: &str, limit: Option<usize>) -> ApiRes
     // 9. Apply optional VLM caption hits
     for row in &caption_rows {
         let asset_id: String = row.get(0);
-        let caption_text: String = row.get(1);
-        let snippet = extract_snippet(&caption_text, &text_query).map(|s| (s, 1, None));
+        let caption_text: &str = row.get(1);
+        let snippet =
+            util::context_snippet(caption_text, &text_query, Some(140)).map(|s| (s, 1, None));
         evidence
             .entry(asset_id)
             .or_default()
@@ -2077,11 +2012,11 @@ mod tests {
 
     #[test]
     fn match_transcript_segment_extracts_exact_timestamp_and_snippet() {
-        let segments = json!([
+        let segments: Vec<TranscriptSegment> = serde_json::from_value(json!([
             { "start_s": 0.0, "end_s": 4.2, "text": "Welcome to the harbor walk." },
             { "start_s": 18.5, "end_s": 24.0, "text": "We booked the ferry tickets for tomorrow morning." },
             { "start_s": 42.0, "end_s": 47.5, "text": "The lighthouse looks amazing at sunset." }
-        ]);
+        ])).unwrap();
         let full = "Welcome to the harbor walk. We booked the ferry tickets for tomorrow morning. The lighthouse looks amazing at sunset.";
 
         let (snippet, ts) = match_transcript_segment(&segments, full, "ferry tickets");
@@ -2091,8 +2026,12 @@ mod tests {
             Some("We booked the ferry tickets for tomorrow morning.")
         );
 
+        let (fallback, no_timestamp) = match_transcript_segment(&segments[..1], full, "lighthouse");
+        assert!(fallback.unwrap().contains("lighthouse"));
+        assert_eq!(no_timestamp, None);
+
         // Falls back gracefully when segments JSONB is empty
-        let (fallback, ts_none) = match_transcript_segment(&json!([]), full, "lighthouse");
+        let (fallback, ts_none) = match_transcript_segment(&[], full, "lighthouse");
         assert!(fallback.unwrap().contains("lighthouse"));
         assert_eq!(ts_none, None);
     }

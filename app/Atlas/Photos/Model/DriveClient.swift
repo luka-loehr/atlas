@@ -1,6 +1,51 @@
 import Foundation
+import Observation
 
-// Payloads from the drive endpoints ("Dateien") of the Atlas server.
+/// Only the newest request can publish. Keep the last successful listing on a
+/// failed refresh, but never show results from a different query or server.
+@MainActor @Observable
+final class DriveLoad<Value> {
+    private(set) var value: Value?
+    private(set) var failed = false
+    private(set) var loading = false
+    @ObservationIgnored private var request = 0
+
+    func clear() {
+        request += 1
+        value = nil
+        failed = false
+        loading = false
+    }
+
+    /// Invalidate outstanding refreshes as well as updating the visible list.
+    func update(_ body: (inout Value) -> Void) {
+        request += 1
+        loading = false
+        guard var current = value else { return }
+        body(&current)
+        value = current
+    }
+
+    @discardableResult
+    func load(reset: Bool = false, _ fetch: () async throws -> Value) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if reset { clear() }
+        request += 1
+        let id = request
+        loading = true
+        failed = false
+        defer { if id == request { loading = false } }
+        do {
+            let fresh = try await fetch()
+            guard id == request, !Task.isCancelled else { return false }
+            value = fresh
+            return true
+        } catch {
+            if id == request && !Task.isCancelled { failed = true }
+            return false
+        }
+    }
+}
 
 struct DriveCrumb: Codable, Sendable, Identifiable, Hashable {
     let id: Int
@@ -159,7 +204,7 @@ struct DriveClient: Sendable {
     }
 
     func move(files: [Int] = [], folders: [Int] = [], to folder: Int?) async throws {
-        if isDemo { DemoStore.shared.driveMove(files: files, folders: folders, to: folder); return }
+        if isDemo { try DemoStore.shared.driveMove(files: files, folders: folders, to: folder); return }
         try await send("POST", "/move", ["files": files, "folders": folders, "to": folder])
     }
 

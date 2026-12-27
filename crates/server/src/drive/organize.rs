@@ -6,8 +6,9 @@ use axum::extract::{Path, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::blobs::{collect_blobs, mime_for};
+use super::blobs::mime_for;
 use super::folder_ref;
+use crate::storage::objects::gc_unreferenced_blobs;
 use crate::{ApiError, ApiResult, AppState};
 
 #[derive(Deserialize)]
@@ -67,7 +68,8 @@ pub(super) async fn folder_rename(
 ) -> ApiResult<Json<Value>> {
     let id = folder_ref(&id)?.ok_or(ApiError::BadRequest("the root cannot be renamed"))?;
     let name = clean_name(&b.name)?;
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     let taken = c
         .query_opt(
             "SELECT 1 FROM drive_folders s JOIN drive_folders me ON me.id = $1
@@ -90,18 +92,18 @@ pub(super) async fn folder_rename(
         .query(
             "WITH RECURSIVE tree AS (
                  SELECT id FROM drive_folders WHERE id = $1
-               UNION ALL
+               UNION
                  SELECT f.id FROM drive_folders f JOIN tree t ON f.parent_id = t.id
              )
-             SELECT id FROM drive_files WHERE folder_id IN (SELECT id FROM tree)",
+             SELECT id FROM drive_files WHERE folder_id IN (SELECT id FROM tree) ORDER BY id",
             &[&id],
         )
         .await?
         .iter()
         .map(|r| r.get(0))
         .collect();
-    drop(c);
-    crate::storage::bridge::resync_drive_ids(&app, &affected).await?;
+    crate::storage::bridge::resync_drive_ids(&c, &affected).await?;
+    c.commit().await?;
     Ok(Json(json!({ "updated": n })))
 }
 
@@ -117,7 +119,7 @@ pub(super) async fn folder_delete(
         .query(
             "WITH RECURSIVE tree AS (
                  SELECT id FROM drive_folders WHERE id = $1
-               UNION ALL
+               UNION
                  SELECT f.id FROM drive_folders f JOIN tree t ON f.parent_id = t.id
              )
              SELECT DISTINCT hash FROM drive_files WHERE folder_id IN (SELECT id FROM tree)",
@@ -131,7 +133,7 @@ pub(super) async fn folder_delete(
         .execute("DELETE FROM drive_folders WHERE id = $1", &[&id])
         .await?;
     drop(c);
-    collect_blobs(&app, &hashes).await?;
+    gc_unreferenced_blobs(&app, &hashes).await?;
     Ok(Json(json!({ "deleted": n })))
 }
 
@@ -142,15 +144,16 @@ pub(super) async fn file_rename(
 ) -> ApiResult<Json<Value>> {
     let name = clean_name(&b.name)?;
     let mime = mime_for(name);
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     let n = c
         .execute(
             "UPDATE drive_files SET name = $2, mime = $3 WHERE id = $1",
             &[&id, &name, &mime],
         )
         .await?;
-    drop(c);
-    crate::storage::bridge::sync_drive_file_to_objects(&app, id).await?;
+    crate::storage::bridge::resync_drive_ids(&c, &[id]).await?;
+    c.commit().await?;
     if n > 0 {
         app.webhooks.emit_files(
             "file.updated",
@@ -180,7 +183,8 @@ pub(super) async fn mv(State(app): State<AppState>, Json(b): Json<Move>) -> ApiR
     if b.files.len() + b.folders.len() > 5_000 {
         return Err(ApiError::BadRequest("at most 5000 items per batch request"));
     }
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     if let Some(target) = b.to {
         if c.query_opt("SELECT 1 FROM drive_folders WHERE id = $1", &[&target])
             .await?
@@ -193,7 +197,7 @@ pub(super) async fn mv(State(app): State<AppState>, Json(b): Json<Move>) -> ApiR
                 .query_opt(
                     "WITH RECURSIVE below AS (
                          SELECT id FROM drive_folders WHERE id = ANY($1)
-                       UNION ALL
+                       UNION
                          SELECT f.id FROM drive_folders f JOIN below ON f.parent_id = below.id
                      )
                      SELECT 1 FROM below WHERE id = $2",
@@ -228,10 +232,10 @@ pub(super) async fn mv(State(app): State<AppState>, Json(b): Json<Move>) -> ApiR
             .query(
                 "WITH RECURSIVE tree AS (
                      SELECT id FROM drive_folders WHERE id = ANY($1)
-                   UNION ALL
+                   UNION
                      SELECT f.id FROM drive_folders f JOIN tree t ON f.parent_id = t.id
                  )
-                 SELECT id FROM drive_files WHERE folder_id IN (SELECT id FROM tree)",
+                 SELECT id FROM drive_files WHERE folder_id IN (SELECT id FROM tree) ORDER BY id",
                 &[&b.folders],
             )
             .await?
@@ -240,8 +244,8 @@ pub(super) async fn mv(State(app): State<AppState>, Json(b): Json<Move>) -> ApiR
             .collect();
         affected.extend(sub_files);
     }
-    drop(c);
-    crate::storage::bridge::resync_drive_ids(&app, &affected).await?;
+    crate::storage::bridge::resync_drive_ids(&c, &affected).await?;
+    c.commit().await?;
     if moved > 0 {
         for file_id in &affected {
             app.webhooks.emit_files(

@@ -1,6 +1,10 @@
 //! `atlas files` (alias `atlas s3`) — streaming S3 & object storage operations.
 
-use std::collections::{BTreeMap, HashMap};
+mod inventory;
+mod sync;
+
+use inventory::{cmd_du, cmd_ls, list_directory};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,8 +18,7 @@ use chrono::Utc;
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 
-use crate::client::{AtlasClient, DEFAULT_MULTIPART_THRESHOLD_MB, hash_file_sha256};
-use crate::cmd::buckets::list_buckets;
+use crate::client::{AtlasClient, DEFAULT_MULTIPART_THRESHOLD_MB};
 use crate::cmd::{argv_with_name, run_async};
 use crate::sanitize::{format_bytes, format_i64_bytes, sanitize_for_tty};
 use crate::{DIM, GREEN, RESET};
@@ -39,10 +42,30 @@ enum FilesCmd {
         /// List recursively without '/' delimiter
         #[arg(short = 'r', long)]
         recursive: bool,
-        /// Maximum number of entries to return
-        #[arg(long)]
+        /// Maximum entries on a single page
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
         limit: Option<u32>,
+        /// Fetch every page of the listing
+        #[arg(long, requires = "target", conflicts_with = "limit")]
+        all: bool,
+        /// Resume after the next_cursor of a JSON listing
+        #[arg(long, requires = "target")]
+        cursor: Option<String>,
         /// Print raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Summarize storage usage for a bucket or directory across all pages
+    Du {
+        /// Bucket or directory, for example s3://files/exports/
+        target: String,
+        /// Group by up to N directories below the target (0 for totals only)
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=32))]
+        depth: u8,
+        /// Also show the N largest objects
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=1000))]
+        top: u16,
+        /// Print counts, exact byte sizes and modification times as JSON
         #[arg(long)]
         json: bool,
     },
@@ -86,18 +109,7 @@ enum FilesCmd {
         recursive: bool,
     },
     /// Synchronize a local directory and a remote bucket/prefix by size & SHA-256
-    Sync {
-        /// Source (local dir or remote bucket/prefix)
-        src: String,
-        /// Destination (remote bucket/prefix or local dir)
-        dst: String,
-        /// Delete destination files that do not exist at the source
-        #[arg(long)]
-        delete: bool,
-        /// Print planned operations without transferring or deleting anything
-        #[arg(long = "dry-run")]
-        dry_run: bool,
-    },
+    Sync(sync::Args),
     /// Remove an object or prefix (-r)
     Rm {
         /// Remote object or prefix: <bucket>/<key> or s3://<bucket>/<key>
@@ -217,8 +229,16 @@ async fn exec(cmd: FilesCmd) -> Result<()> {
             target,
             recursive,
             limit,
+            all,
+            cursor,
             json,
-        } => cmd_ls(&client, target, recursive, limit, json).await,
+        } => cmd_ls(&client, target, recursive, limit, all, cursor, json).await,
+        FilesCmd::Du {
+            target,
+            depth,
+            top,
+            json,
+        } => cmd_du(&client, &target, depth, top, json).await,
         FilesCmd::Put {
             local_path,
             target,
@@ -248,12 +268,7 @@ async fn exec(cmd: FilesCmd) -> Result<()> {
             dst,
             recursive,
         } => cmd_cp(&client, &src, &dst, recursive).await,
-        FilesCmd::Sync {
-            src,
-            dst,
-            delete,
-            dry_run,
-        } => cmd_sync(&client, &src, &dst, delete, dry_run).await,
+        FilesCmd::Sync(args) => sync::run(&client, args).await,
         FilesCmd::Rm { target, recursive } => cmd_rm(&client, &target, recursive).await,
         FilesCmd::Stat { target, json } => cmd_stat(&client, &target, json).await,
         FilesCmd::Search {
@@ -268,66 +283,6 @@ async fn exec(cmd: FilesCmd) -> Result<()> {
             json,
         } => cmd_presign(&client, &target, expires, &method, json).await,
     }
-}
-
-async fn cmd_ls(
-    client: &AtlasClient,
-    target: Option<String>,
-    recursive: bool,
-    limit: Option<u32>,
-    json_out: bool,
-) -> Result<()> {
-    let Some(target) = target else {
-        return list_buckets(client, json_out).await;
-    };
-    let remote = RemotePath::parse(&target)?;
-    let mut query_parts = Vec::new();
-    if !remote.key.is_empty() {
-        query_parts.push(format!("prefix={}", uri_encode(&remote.key, true)));
-    }
-    if !recursive {
-        query_parts.push("delimiter=%2F".to_string());
-    }
-    if let Some(lim) = limit {
-        query_parts.push(format!("limit={lim}"));
-    }
-    let path = if query_parts.is_empty() {
-        format!("/v1/buckets/{}/objects", uri_encode(&remote.bucket, true))
-    } else {
-        format!(
-            "/v1/buckets/{}/objects?{}",
-            uri_encode(&remote.bucket, true),
-            query_parts.join("&")
-        )
-    };
-    let res: ListObjectsResponse = client.get_json(&path).await?;
-    if json_out {
-        println!("{}", serde_json::to_string_pretty(&res)?);
-        return Ok(());
-    }
-    if res.common_prefixes.is_empty() && res.objects.is_empty() {
-        println!("(empty)");
-        return Ok(());
-    }
-    for prefix in &res.common_prefixes {
-        println!(
-            "{:>10}  {}/",
-            "DIR",
-            sanitize_for_tty(prefix.trim_end_matches('/'))
-        );
-    }
-    for obj in &res.objects {
-        println!(
-            "{:>10}  {}  {}",
-            format_i64_bytes(obj.size),
-            obj.updated_at.format("%Y-%m-%d %H:%M"),
-            sanitize_for_tty(&obj.key)
-        );
-    }
-    if res.is_truncated {
-        println!("{DIM}(truncated; pass --limit for more){RESET}");
-    }
-    Ok(())
 }
 
 fn parse_meta_pairs(raw: &[String]) -> Result<BTreeMap<String, String>> {
@@ -450,14 +405,13 @@ async fn cmd_cp(client: &AtlasClient, src: &str, dst: &str, recursive: bool) -> 
             let s = RemotePath::parse(src)?;
             let d = RemotePath::parse(dst)?;
             if recursive {
-                let objs = list_all_objects(client, &s.bucket, &s.key).await?;
-                let src_prefix = if s.key.is_empty() || s.key.ends_with('/') {
-                    s.key.clone()
-                } else {
-                    format!("{}/", s.key)
-                };
+                let objs = list_directory(client, &s.bucket, &s.key).await?;
+                let src_prefix = normalize_prefix_dir(&s.key);
                 for obj in objs {
-                    let rel = obj.key.strip_prefix(&src_prefix).unwrap_or(&obj.key);
+                    let rel = &obj.key[src_prefix.len()..];
+                    if rel.is_empty() || rel.ends_with('/') {
+                        continue;
+                    }
                     let dst_key = join_remote_prefix(&d.key, rel);
                     let req = CopyObjectRequest {
                         src_bucket: s.bucket.clone(),
@@ -550,16 +504,15 @@ async fn cmd_cp(client: &AtlasClient, src: &str, dst: &str, recursive: bool) -> 
             let s = RemotePath::parse(src)?;
             let local_dst = Path::new(dst);
             if recursive {
-                let objs = list_all_objects(client, &s.bucket, &s.key).await?;
-                let src_prefix = if s.key.is_empty() || s.key.ends_with('/') {
-                    s.key.clone()
-                } else {
-                    format!("{}/", s.key)
-                };
+                let objs = list_directory(client, &s.bucket, &s.key).await?;
+                let src_prefix = normalize_prefix_dir(&s.key);
                 for obj in objs {
-                    let rel = obj.key.strip_prefix(&src_prefix).unwrap_or(&obj.key);
+                    let rel = &obj.key[src_prefix.len()..];
+                    if rel.is_empty() || rel.ends_with('/') {
+                        continue;
+                    }
                     let out = safe_join_local(local_dst, rel)?;
-                    let bytes = client.get_object(&s.bucket, &obj.key, &out, None).await?;
+                    let bytes = client.get_listed_object(&obj, &out).await?;
                     println!(
                         "{GREEN}downloaded{RESET} s3://{}/{} -> {} ({})",
                         sanitize_for_tty(&s.bucket),
@@ -594,206 +547,10 @@ async fn cmd_cp(client: &AtlasClient, src: &str, dst: &str, recursive: bool) -> 
     Ok(())
 }
 
-async fn cmd_sync(
-    client: &AtlasClient,
-    src: &str,
-    dst: &str,
-    delete: bool,
-    dry_run: bool,
-) -> Result<()> {
-    let src_remote = is_remote_arg(src);
-    let dst_remote = is_remote_arg(dst);
-    let threshold = DEFAULT_MULTIPART_THRESHOLD_MB * 1024 * 1024;
-
-    match (src_remote, dst_remote) {
-        // Local directory -> Remote bucket/prefix
-        (false, true) => {
-            let local_root = Path::new(src);
-            if !local_root.is_dir() {
-                bail!(
-                    "sync source must be a local directory: {}",
-                    local_root.display()
-                );
-            }
-            let remote = RemotePath::parse(dst)?;
-            let remote_objs = list_all_objects(client, &remote.bucket, &remote.key).await?;
-            let prefix = normalize_prefix_dir(&remote.key);
-
-            let mut remote_by_rel: HashMap<String, ObjectInfo> = HashMap::new();
-            for obj in remote_objs {
-                let rel = obj
-                    .key
-                    .strip_prefix(&prefix)
-                    .unwrap_or(&obj.key)
-                    .to_string();
-                remote_by_rel.insert(rel, obj);
-            }
-
-            let local_files = collect_local_files(local_root)?;
-            let mut seen_rel = std::collections::HashSet::new();
-            let mut uploaded = 0usize;
-            let mut skipped = 0usize;
-
-            for (rel, full_path) in local_files {
-                seen_rel.insert(rel.clone());
-                let (local_sha, local_size) = hash_file_sha256(&full_path).await?;
-                let needs_upload = match remote_by_rel.get(&rel) {
-                    Some(obj) => {
-                        obj.size as u64 != local_size
-                            || (!obj.sha256.is_empty()
-                                && !obj.sha256.eq_ignore_ascii_case(&local_sha))
-                    }
-                    None => true,
-                };
-                if !needs_upload {
-                    skipped += 1;
-                    continue;
-                }
-                let dst_key = join_remote_prefix(&remote.key, &rel);
-                if dry_run {
-                    println!(
-                        "[dry-run] upload {} -> s3://{}/{}",
-                        full_path.display(),
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&dst_key)
-                    );
-                } else {
-                    client
-                        .put_file(
-                            &remote.bucket,
-                            &dst_key,
-                            &full_path,
-                            None,
-                            &BTreeMap::new(),
-                            threshold,
-                        )
-                        .await?;
-                    println!(
-                        "{GREEN}upload{RESET} {} -> s3://{}/{}",
-                        full_path.display(),
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&dst_key)
-                    );
-                }
-                uploaded += 1;
-            }
-
-            let mut deleted = 0usize;
-            if delete {
-                let mut to_delete: Vec<String> = remote_by_rel
-                    .into_iter()
-                    .filter(|(rel, _)| !seen_rel.contains(rel))
-                    .map(|(_, obj)| obj.key)
-                    .collect();
-                to_delete.sort();
-                if dry_run {
-                    for k in &to_delete {
-                        println!(
-                            "[dry-run] delete s3://{}/{}",
-                            sanitize_for_tty(&remote.bucket),
-                            sanitize_for_tty(k)
-                        );
-                    }
-                    deleted = to_delete.len();
-                } else if !to_delete.is_empty() {
-                    deleted = batch_delete_keys(client, &remote.bucket, &to_delete).await?;
-                    for k in &to_delete {
-                        println!(
-                            "delete s3://{}/{}",
-                            sanitize_for_tty(&remote.bucket),
-                            sanitize_for_tty(k)
-                        );
-                    }
-                }
-            }
-            println!("sync complete: {uploaded} uploaded, {skipped} unchanged, {deleted} deleted");
-        }
-        // Remote bucket/prefix -> Local directory
-        (true, false) => {
-            let remote = RemotePath::parse(src)?;
-            let local_root = Path::new(dst);
-            if !dry_run {
-                tokio::fs::create_dir_all(local_root).await?;
-            }
-            let remote_objs = list_all_objects(client, &remote.bucket, &remote.key).await?;
-            let prefix = normalize_prefix_dir(&remote.key);
-
-            let mut seen_rel = std::collections::HashSet::new();
-            let mut downloaded = 0usize;
-            let mut skipped = 0usize;
-
-            for obj in remote_objs {
-                let rel = obj
-                    .key
-                    .strip_prefix(&prefix)
-                    .unwrap_or(&obj.key)
-                    .to_string();
-                if rel.is_empty() || rel.ends_with('/') {
-                    continue;
-                }
-                seen_rel.insert(rel.clone());
-                let out_path = safe_join_local(local_root, &rel)?;
-
-                let needs_download = if out_path.is_file() {
-                    let (local_sha, local_size) = hash_file_sha256(&out_path).await?;
-                    obj.size as u64 != local_size
-                        || (!obj.sha256.is_empty() && !obj.sha256.eq_ignore_ascii_case(&local_sha))
-                } else {
-                    true
-                };
-
-                if !needs_download {
-                    skipped += 1;
-                    continue;
-                }
-                if dry_run {
-                    println!(
-                        "[dry-run] download s3://{}/{} -> {}",
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&obj.key),
-                        out_path.display()
-                    );
-                } else {
-                    client
-                        .get_object(&remote.bucket, &obj.key, &out_path, None)
-                        .await?;
-                    println!(
-                        "{GREEN}download{RESET} s3://{}/{} -> {}",
-                        sanitize_for_tty(&remote.bucket),
-                        sanitize_for_tty(&obj.key),
-                        out_path.display()
-                    );
-                }
-                downloaded += 1;
-            }
-
-            let mut deleted = 0usize;
-            if delete && local_root.is_dir() {
-                for (rel, full_path) in collect_local_files(local_root)? {
-                    if !seen_rel.contains(&rel) {
-                        if dry_run {
-                            println!("[dry-run] delete {}", full_path.display());
-                        } else {
-                            tokio::fs::remove_file(&full_path).await?;
-                            println!("delete {}", full_path.display());
-                        }
-                        deleted += 1;
-                    }
-                }
-            }
-            println!(
-                "sync complete: {downloaded} downloaded, {skipped} unchanged, {deleted} deleted"
-            );
-        }
-        _ => bail!("sync requires one local directory and one remote bucket/prefix"),
-    }
-    Ok(())
-}
-
 async fn cmd_rm(client: &AtlasClient, target: &str, recursive: bool) -> Result<()> {
     let remote = RemotePath::parse(target)?;
     if recursive {
-        let objs = list_all_objects(client, &remote.bucket, &remote.key).await?;
+        let objs = list_directory(client, &remote.bucket, &remote.key).await?;
         let keys: Vec<String> = objs.into_iter().map(|o| o.key).collect();
         if keys.is_empty() {
             println!("(no matching objects)");
@@ -980,39 +737,6 @@ async fn cmd_presign(
     Ok(())
 }
 
-async fn list_all_objects(
-    client: &AtlasClient,
-    bucket: &str,
-    prefix: &str,
-) -> Result<Vec<ObjectInfo>> {
-    let mut all = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let mut q = vec!["limit=1000".to_string()];
-        if !prefix.is_empty() {
-            q.push(format!("prefix={}", uri_encode(prefix, true)));
-        }
-        if let Some(c) = &cursor {
-            q.push(format!("cursor={}", uri_encode(c, true)));
-        }
-        let path = format!(
-            "/v1/buckets/{}/objects?{}",
-            uri_encode(bucket, true),
-            q.join("&")
-        );
-        let page: ListObjectsResponse = client.get_json(&path).await?;
-        all.extend(page.objects);
-        if page.is_truncated
-            && let Some(next) = page.next_cursor
-        {
-            cursor = Some(next);
-            continue;
-        }
-        break;
-    }
-    Ok(all)
-}
-
 async fn batch_delete_keys(client: &AtlasClient, bucket: &str, keys: &[String]) -> Result<usize> {
     let mut deleted = 0usize;
     let path = format!("/v1/buckets/{}/delete", uri_encode(bucket, true));
@@ -1080,10 +804,13 @@ fn walk_dir(root: &Path, current: &Path, out: &mut Vec<(String, PathBuf)>) -> Re
             walk_dir(root, &path, out)?;
         } else if meta.is_file() {
             let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+                .strip_prefix(root)?
+                .to_str()
+                .with_context(|| format!("non-UTF-8 filename: {}", path.display()))?
+                .to_owned();
+            if normalize_object_key(&rel).as_deref() != Some(&rel) {
+                bail!("invalid Atlas file path: {}", path.display());
+            }
             out.push((rel, path));
         }
     }

@@ -10,6 +10,7 @@
 # state, systemd units, optional TCP listeners, optional hypervisor VM count,
 # and pending kernel reboots. Optional overrides live in /etc/atlas/motd.env.
 set -uo pipefail
+export LC_ALL=C
 
 # shellcheck disable=SC1091
 [ -r /etc/atlas/motd.env ] && . /etc/atlas/motd.env
@@ -58,10 +59,11 @@ gpu_header=""
 gpu_stat=""
 gpu_name=""; gpu_temp=""; gpu_used=""; gpu_tot=""
 if command -v nvidia-smi >/dev/null 2>&1; then
+  gname="" gt="" gu="" gm=""
   IFS=, read -r gname gt gu gm < <(timeout 0.4 nvidia-smi --query-gpu=name,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1) || true
   gname=$(printf "%s" "${gname:-}" | sed -E 's/^NVIDIA GeForce //; s/^NVIDIA //; s/^ +| +$//g')
   gt=${gt// /}; gu=${gu// /}; gm=${gm// /}
-  if [ -n "$gname" ] && [ -n "$gm" ]; then
+  if [[ -n "$gname" && "$gm" =~ ^[0-9]+$ && "$gu" =~ ^[0-9]+$ && "$gt" =~ ^[0-9]+$ ]]; then
     gpu_gib=$(( (gm + 512) / 1024 ))
     gpu_name="$gname"; gpu_temp="$gt"; gpu_used="$gu"; gpu_tot="$gm"
     gpu_header=" ${dot} ${gname} (${gpu_gib} GiB)"
@@ -88,8 +90,14 @@ disk_info() {
 }
 
 root_label="root"
-if lsblk -ndo TRAN /dev/nvme0n1 >/dev/null 2>&1; then root_label="nvme"; fi
+if [ -b /dev/nvme0n1 ] || [ -d /sys/block/nvme0n1 ]; then root_label="nvme"; fi
 storage_parts=("${root_label} $(disk_info /)")
+
+for pool in /var/lib/kiste /var/lib/atlas-render; do
+  if mountpoint -q "$pool" 2>/dev/null; then
+    storage_parts+=("${pool##*/} $(disk_info "$pool")")
+  fi
+done
 
 bulk_dir=${ATLAS_MOTD_BULK:-/srv/bulk}
 if [ -n "$bulk_dir" ] && mountpoint -q "$bulk_dir" 2>/dev/null; then
@@ -110,14 +118,20 @@ for ((i = 1; i < ${#storage_parts[@]}; i++)); do
   storage_str+=" ${dot} ${storage_parts[$i]}"
 done
 
-default_units="atlas-server.service:atlas atlas-ml.service:ml atlas-postgres.service:pg tailscaled.service:tailscale"
+default_units="atlas-server.service:atlas atlas-ml.service:ml atlas-renderd.service:render atlas-phoned.service:phone atlas-postgres.service:pg tailscaled.service:tailscale"
 read -r -a unit_specs <<< "${ATLAS_MOTD_UNITS:-$default_units} ${ATLAS_MOTD_EXTRA_UNITS:-}"
 units=(); names=()
 for spec in "${unit_specs[@]}"; do
   [ -n "$spec" ] || continue
   u=${spec%%:*}; n=${spec#*:}
   # Skip optional default units (like tailscaled) if not installed at all.
-  systemctl list-unit-files "$u" --no-legend 2>/dev/null | grep -q . || [ -f "/etc/systemd/system/$u" ] || [ -f "/lib/systemd/system/$u" ] || continue
+  # Check filesystem unit paths first to avoid spawning `systemctl list-unit-files` per unit.
+  [ -f "/etc/systemd/system/$u" ] \
+    || [ -f "/usr/lib/systemd/system/$u" ] \
+    || [ -f "/lib/systemd/system/$u" ] \
+    || [ -f "/run/systemd/system/$u" ] \
+    || systemctl list-unit-files "$u" --no-legend 2>/dev/null | grep -q . \
+    || continue
   units+=("$u"); names+=("$n")
 done
 
@@ -151,7 +165,7 @@ fi
 vm_proc=${ATLAS_MOTD_VM_PROC:-firecracker}
 vm_prefix=${ATLAS_MOTD_VM_PREFIX:-}
 vms=0
-[ -n "$vm_proc" ] && vms=$(pgrep -c "$vm_proc" 2>/dev/null || echo 0)
+[ -n "$vm_proc" ] && vms=$(pgrep -c -- "$vm_proc" 2>/dev/null) || vms=0
 vm_part=""
 if [ "$vms" -gt 0 ] || [ "${ATLAS_MOTD_SHOW_VMS:-0}" = "1" ]; then
   vm_part=" ${dot} ${vm_prefix:+${vm_prefix} }${vms} VMs"
@@ -177,7 +191,7 @@ if [ -f /var/run/reboot-required ]; then
 fi
 
 if [ "$MODE" = "json" ]; then
-  jq -n \
+  jq -en --arg storage "$storage_str" \
     --arg host "$host" --arg os "$os" --arg kernel "$kern" --arg uptime "$up" \
     --arg cpu "$cpu_label" --arg load "$load" --arg cpu_c "${cpu_c:-}" \
     --arg gpu "$gpu_name" --arg gpu_c "$gpu_temp" --arg gpu_used_mib "$gpu_used" --arg gpu_total_mib "$gpu_tot" \
@@ -185,14 +199,14 @@ if [ "$MODE" = "json" ]; then
     --arg swap_kind "$sw_kind" --arg swap_used_gib "$sw_used" --arg swap_total_gib "$sw_tot" \
     --arg psi_full_avg10 "$psi" --argjson vms "$vms" --argjson failed_units "$failed_u" \
     --argjson reboot_required "$reboot_req" --arg next_kernel "$next_k" \
-    '{host:$host,os:$os,kernel:$kernel,uptime:$uptime,cpu:$cpu,load:$load,
-      cpu_temp_c:($cpu_c|tonumber?),gpu:($gpu|select(length>0)),
-      gpu_temp_c:($gpu_c|tonumber?),gpu_used_mib:($gpu_used_mib|tonumber?),gpu_total_mib:($gpu_total_mib|tonumber?),
+    '{storage:$storage,host:$host,os:$os,kernel:$kernel,uptime:$uptime,cpu:$cpu,load:$load,
+      cpu_temp_c:($cpu_c|tonumber? // null),gpu:($gpu|select(length>0) // null),
+      gpu_temp_c:($gpu_c|tonumber? // null),gpu_used_mib:($gpu_used_mib|tonumber? // null),gpu_total_mib:($gpu_total_mib|tonumber? // null),
       ram_used_gib:($ram_used_gib|tonumber),ram_total_gib:($ram_total_gib|tonumber),ram_avail_gib:($ram_avail_gib|tonumber),
       swap_kind:$swap_kind,swap_used_gib:($swap_used_gib|tonumber),swap_total_gib:($swap_total_gib|tonumber),
-      psi_full_avg10:($psi_full_avg10|tonumber),vms:$vms,failed_units:$failed_units,
-      reboot_required:$reboot_required,next_kernel:($next_kernel|select(length>0))}'
-  exit 0
+      psi_full_avg10:($psi_full_avg10|tonumber? // null),vms:$vms,failed_units:$failed_units,
+      reboot_required:$reboot_required,next_kernel:($next_kernel|select(length>0) // null)}'
+  exit $?
 fi
 
 printf "%s%s%s %s %s %s %s (%s) %s %s%s %s up %s\n" \

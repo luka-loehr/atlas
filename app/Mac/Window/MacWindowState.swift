@@ -72,6 +72,7 @@ final class MacWindowState {
     var peoplePath: [Person] = []
     /// The Files column's navigation, folder by folder.
     var filesPath: [DriveCrumb] = []
+    var filesRefresh = 0
     /// What the File menu's Upload and New Folder do in the folder shown.
     var upload: (() -> Void)?
     var newFolder: (() -> Void)?

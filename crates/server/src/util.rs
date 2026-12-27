@@ -61,6 +61,86 @@ pub fn is_video_ext(ext: &str) -> bool {
     VIDEO_EXTS.contains(&ext)
 }
 
+pub(crate) const SNIPPET_BYTES: usize = 256 * 1024;
+
+/// At most 60 characters of context on each side of the phrase. Drive only
+/// accepts a literal match. For fuzzy photo searches, try the longest
+/// matching word next, then the requested number of leading characters.
+pub(crate) fn context_snippet(
+    text: &str,
+    query: &str,
+    fuzzy_fallback: Option<usize>,
+) -> Option<String> {
+    let text = if fuzzy_fallback.is_some() {
+        text.trim()
+    } else {
+        text
+    };
+    if text.is_empty() {
+        return None;
+    }
+    let mut end = text.len().min(SNIPPET_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let capped = &text[..end];
+    let needle = query.trim().to_lowercase();
+    let found = if needle.is_empty() {
+        None
+    } else {
+        let lower = capped.to_lowercase();
+        if let Some(pos) = lower.find(&needle) {
+            Some((pos, needle.chars().count()))
+        } else if fuzzy_fallback.is_some() {
+            let mut words: Vec<_> = needle
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|t| !t.is_empty())
+                .collect();
+            words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+            words
+                .into_iter()
+                .find_map(|w| lower.find(w).map(|pos| (pos, w.chars().count())))
+        } else {
+            None
+        }
+    };
+    let (start, count) = if let Some((byte_pos, length)) = found {
+        // A lowercased character can expand into two, e.g. İ. Count source
+        // characters before the match so a long expanded prefix does not push
+        // the hit out of the excerpt.
+        let char_before = if capped.is_ascii() {
+            byte_pos
+        } else {
+            let mut offset = 0;
+            capped
+                .chars()
+                .take_while(|ch| {
+                    offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                    offset <= byte_pos
+                })
+                .count()
+        };
+
+        let start = char_before.saturating_sub(60);
+        (start, char_before - start + length + 60)
+    } else {
+        (0, fuzzy_fallback?)
+    };
+    let mut iter = capped.chars().skip(start);
+    let excerpt: String = iter.by_ref().take(count).collect();
+    let more = iter.next().is_some() || capped.len() < text.len();
+    let normalized = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        normalized,
+        if more { "…" } else { "" },
+    ))
+}
+
 /// Escape LIKE metacharacters so user input matches literally.
 pub fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
@@ -125,6 +205,32 @@ pub fn temp_name(prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excerpts_follow_source_offsets_and_preserve_distinct_fallbacks() {
+        let text = format!("{} Match!", "İ".repeat(100));
+        for mode in [None, Some(120), Some(140)] {
+            assert!(
+                context_snippet(&text, "match", mode)
+                    .unwrap()
+                    .ends_with("Match!")
+            );
+        }
+        let long = format!("{} 🐈 Match!", "a".repeat(240));
+        assert!(context_snippet(&long, "absent match", None).is_none());
+        assert!(
+            context_snippet(&long, "absent match", Some(120))
+                .unwrap()
+                .contains("🐈 Match!")
+        );
+        for count in [120, 140] {
+            assert_eq!(
+                context_snippet(&long, "notfound", Some(count)).unwrap(),
+                format!("{}…", "a".repeat(count))
+            );
+        }
+        assert!(context_snippet("   ", "a", Some(120)).is_none());
+    }
 
     #[test]
     fn sha256_hex_matches_the_standard_vectors() {

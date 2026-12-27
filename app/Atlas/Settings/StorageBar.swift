@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What Atlas keeps on this device, by kind.
 struct StorageUse {
-    /// Every grid thumbnail of the library (kept for good).
+    /// Pinned WebPs, grid JPEGs, packed minis and the tile index.
     var thumbnails: Int64 = 0
     var previews: Int64 = 0
     var originals: Int64 = 0
@@ -20,7 +20,8 @@ struct StorageUse {
         await Task.detached(priority: .utility) {
             var u = StorageUse()
             await MediaStore.shared.loadThumbIndex()
-            u.thumbnails = MediaStore.shared.thumbStats.bytes
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            u.thumbnails = MediaStore.shared.thumbStats.bytes + GridTiles.diskBytes(in: support)
             let kinds = MediaStore.shared.bytesByKind
             u.previews = kinds[.preview] ?? 0
             u.originals = kinds[.original] ?? 0

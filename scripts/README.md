@@ -29,7 +29,7 @@ any change to their scripts.
 | [`atlas/`](atlas/) | The Atlas services themselves: `atlas-postgres`, `atlas-server` and `atlas-ml` units, the env template, `install.sh` (what `atlas deploy` runs) and `models.sh` (llama.cpp + model files) |
 | [`healthcheck/`](healthcheck/) | One-shot box health check (workspace build, atlas-server :8787, atlas-ml :8786, database container, Postgres) — on boot, on resume, on demand; result in `/var/lib/atlas/health/status.json` (`~/atlas-health/` when run by hand) |
 | [`firewall/`](firewall/) | nftables table confining atlas-server :8787 to loopback + tailnet, and the unit that loads it before the network comes up |
-| [`disk-guard/`](disk-guard/) | Five-minute check that root is not filling up — 85/90/95 % thresholds, a burn-rate trend trigger, an 80 G floor below which builds refuse to start, alerts to the journal |
+| [`disk-guard/`](disk-guard/) | Five-minute primary and pool storage checks — 85/90/95 % thresholds, a burn-rate trend trigger, an 80 G floor below which builds refuse to start, alerts to the journal |
 | [`pg-backup/`](pg-backup/) | Nightly `pg_dump` of the atlas database to `/srv/backups/atlas-postgres` with retention, plus a restore drill that verifies row counts |
 | [`bulk-backup/`](bulk-backup/) | Hourly `rsync` of `/srv/bulk` and `/srv/backups` onto the encrypted USB disk (LUKS2 + btrfs, `/srv/bulk-backup`) with a read-only snapshot per run — 24 hourly, then one per day with no limit — a mass-change brake, and a monthly scrub |
 | [`github-sync/`](github-sync/) | Every repo of the account and its orgs, cloned to `/srv/bulk/github` through a read-only GitHub App, run by the bulk backup right before it snapshots |
@@ -41,7 +41,6 @@ any change to their scripts.
 | [`motd/`](motd/) | Fast (`<100 ms`), four-line SSH login summary (`atlas-status` + `/etc/update-motd.d/00-atlas`, with `--plain` and `--json`) covering CPU/GPU temps, RAM/zram/PSI, mounts + backup snapshots, services and pending reboots |
 | [`lib/`](lib/) | `install-unit.sh`, the helper the `install.sh` scripts source to fill the installing user and home into a unit |
 | `takeout-transfer.sh` | Mac-side: watches `~/Downloads` and moves finished Google Takeout zip parts to the server |
-| `cargo-dev-profile.sh` | Mac/server one-shot: sets `debug = "line-tables-only"` for dev/test builds machine-wide, refusing to land while any build is live |
 | `release-mac.sh` | Mac-side: archives the Mac app, signs it with a Developer ID, notarizes and staples it, and uploads the zip plus a Sparkle `appcast.xml` to the GitHub release of a tag |
 
 ## Units at a glance
@@ -74,41 +73,12 @@ of a "how are things right now" check is worthless; the backup check runs
 20 min after boot instead. `atlas-poweroff.timer` is the third: a box booted
 after 21:55 must not power off the moment it comes up.
 
-## cargo-dev-profile.sh
+## Development builds
 
-Appends `[profile.dev]`/`[profile.test]` `debug = "line-tables-only"` to
-`~/.cargo/config.toml` (`$CARGO_HOME/config.toml` if set; an existing file is
-backed up next to it first), so every Rust tree on the box — including ones
-checked out later — drops the type and variable DWARF while keeping
-file/line backtraces. It goes in the cargo config rather than a manifest
-because a manifest change would surface as an unrelated diff in every
-checkout of the repo.
-
-Measured on this box (serde/serde\_json probe, 2026-07-27): DWARF 5.74 MB →
-4.39 MB, linked binary 6.34 MB → 4.98 MB, **~21 % smaller**, and a panic still
-reports `at ./src/main.rs:9:13`. Expect more on a first-party-heavy crate and
-less on a thin one — but not the "more than half" figure that gets quoted for
-this setting.
-
-Two things make the timing matter, which is why this is a guarded script and
-not a one-line edit:
-
-- Profile settings are part of cargo's fingerprint, so the first build in
-  **every** tree afterwards is a full cold rebuild. Landing it while a build
-  is mid-run hands it a surprise cold rebuild.
-- Cargo has no garbage collector. It builds the new artifacts *alongside* the
-  old ones under new hashes rather than replacing them — a single `target/` on
-  this box already carries four distinct `libserde` builds for this reason. So
-  `target/` grows before it shrinks. Clear the dead trees first.
-
-```bash
-./cargo-dev-profile.sh          # status / dry run — safe any time
-./cargo-dev-profile.sh --apply  # land it
-```
-
-It exits non-zero with `HOLD` if any `cargo`/`rustc` process is running, so it
-is safe to retry from a timer or a heartbeat until a window opens. `--force`
-overrides the guard. Re-running after a successful apply is a no-op.
+Atlas keeps file and line numbers for workspace crates in its development
+and test profiles. See [Cargo.toml](../Cargo.toml). Cargo may keep artifacts
+from older profiles until the corresponding target directory is cleaned.
+Check space with `atlas-disk-guard --require-free` before rebuilding.
 
 ## release-mac.sh
 
@@ -128,12 +98,18 @@ generates `appcast.xml` with Sparkle's `generate_appcast`, and uploads the
 artifacts to the GitHub release with `gh release upload --clobber` (unless
 `--skip-upload`).
 
+Only a universal build generates and uploads the shared Sparkle feed. If you
+also publish arm64 packages, they remain direct downloads. The arm64 command
+leaves any existing `appcast.xml` untouched. Run
+`python3 tests/test_release_mac.py` to check the command logic offline.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `DEVELOPMENT_TEAM` | — (required unless `--adhoc`) | Apple team ID used for the archive and the Developer ID export |
 | `NOTARY_PROFILE` | `atlas-notary` | keychain profile for `notarytool` |
 | `ATLAS_MAC_ARCH` | `universal` | Default architecture slice(s) (`universal` or `arm64`) |
 | `DMG_VOLNAME` | `Atlas` | Mounted DMG volume name |
+| `GITHUB_REPO` | Current gh repository for uploads, `luka-loehr/atlas` for offline packaging | Repository for the upload and appcast download URLs |
 
 Needed once per Mac: a "Developer ID Application" certificate of the team in
 the keychain, notarization credentials
@@ -144,16 +120,21 @@ key in the keychain (its public half is `SUPublicEDKey` in
 ## takeout-transfer.sh
 
 Polling loop (every 30 s) for multi-part Google Takeout downloads: each
-completed `takeout-*.zip` in `~/Downloads` is rsynced to
-`<server>:~/takeout/photos/`, its remote size is verified, and only then is
-the local copy deleted. Parts still downloading are skipped (`.crdownload`
-marker plus a size-stability check), browser duplicate suffixes like
-`" (1)".zip` are normalized, and a part already on the server with matching
-size is treated as a duplicate. One log line per event, so it pairs well
-with any notification wrapper.
+completed `takeout-*.zip` in `~/Downloads` is copied into a unique staging
+file in the existing directory `<server>:~/takeout/photos/`. The server
+checks its SHA-256 against the local archive before linking it into place.
+Atlas removes the local copy only after a match and an unchanged file
+identity. A failed transfer keeps the local original.
+
+The watcher skips active downloads and strips browser suffixes like
+` (1).zip` when choosing the remote name. An existing remote file counts as
+a duplicate only when its SHA-256 matches. A collision preserves both files
+and prints both paths. Rename the local ZIP or restart the watcher after
+resolving the conflict. Other downloads continue normally.
 
 ```bash
 ./takeout-transfer.sh          # runs until interrupted
+./takeout-transfer.sh --once   # process one batch, exit nonzero on any failure
 ```
 
 | Variable | Default | Purpose |
@@ -162,6 +143,7 @@ with any notification wrapper.
 | `REMOTE_DIR` | `takeout/photos` | destination directory on the server, relative to the remote `$HOME` |
 | `TAKEOUT_GLOB` | `takeout-*.zip` | which files to pick up — narrow it to one export's timestamp (e.g. `takeout-20260101T000000Z-*.zip`) to leave other Takeout downloads alone |
 
-Notes: the local size check uses BSD `stat -f%z` (macOS); the remote check
-uses GNU `stat -c%s` (Linux). Verification is size-only, not a checksum.
+Requires BSD `stat` and `shasum` on macOS, GNU `mktemp`, `sha256sum` and
+`ln` on Linux, and rsync on both. To run the offline regression tests,
+use `python3 tests/test_takeout_transfer.py` from this directory.
 

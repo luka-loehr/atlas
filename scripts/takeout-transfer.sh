@@ -1,74 +1,123 @@
 #!/usr/bin/env bash
-# Robust Takeout → atlas transfer watcher.
-#
-# Watches ~/Downloads for completed `takeout-*.zip` files and moves each to
-# atlas:~/takeout/photos/. Deliberate properties:
-#   • filenames with spaces / "(1)" browser-duplicate suffixes survive intact
-#     (glob + quoted vars, no `for x in $(ls …)` word-splitting).
-#   • idempotent: a part already on atlas with matching size is treated as a
-#     duplicate and the local copy is deleted rather than re-rsynced.
-#   • only completed downloads are touched (skips *.crdownload and files whose
-#     size is still growing).
-# Emits one line per meaningful event (Monitor turns each into a notification).
+# Move completed Google Takeout ZIPs from a Mac to a Linux Atlas host.
+# Matching SHA-256 means the remote already has these bytes. A different
+# archive with the same name is a conflict. Keep both copies for the owner.
 set -u
 DL="$HOME/Downloads"
-# ATLAS_SSH_HOST: SSH-Ziel (Host-Alias aus ~/.ssh/config); im Heimnetz besser
-# ein direkter LAN-Alias (Gigabit) statt Tailscale-Relay.
 HOST="${ATLAS_SSH_HOST:-atlas}"
-# REMOTE_DIR: Zielverzeichnis auf dem Server (relativ zum Remote-$HOME).
 REMOTE_DIR="${REMOTE_DIR:-takeout/photos}"
-# TAKEOUT_GLOB: nur Teile, die darauf passen, werden angefasst — z.B. auf den
-# Zeitstempel EINES Exports einschraenken ("takeout-20260101T000000Z-*.zip"),
-# damit andere Takeout-Downloads lokal bleiben.
 PHOTOS_GLOB="${TAKEOUT_GLOB:-takeout-*.zip}"
 
-canonical() {            # "takeout-…-1-004 (1).zip" -> "takeout-…-1-004.zip"
+canonical() {
   basename "$1" | sed -E 's/ \(([0-9]+)\)\.zip$/.zip/'
 }
 
-remote_size() {          # printf %q: safely quote remote path for remote shell
-  local q
-  q=$(printf '%q' "$REMOTE_DIR/$1")
-  ssh -o ConnectTimeout=15 -- "$HOST" "stat -c%s $q 2>/dev/null" 2>/dev/null
+# Include the inode and change times so a replaced or growing file is kept.
+identity() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ ! -e "$1.crdownload" ] && stat -f '%z:%d:%i:%m:%c' "$1"
 }
 
+remote() {
+  ssh -o ConnectTimeout=15 -- "$HOST" "$1"
+}
+
+# Modern rsync protects argument boundaries over SSH. Apple's openrsync
+# lacks -s and needs the remote path quoted for the remote shell instead.
+send_stage() {
+  if rsync -s --version >/dev/null 2>&1; then
+    rsync -a -s --timeout=120 -- "$1" "$HOST:$2"
+  else
+    rsync -a --timeout=120 -- "$1" "$HOST:$(printf '%q' "$2")"
+  fi
+}
+
+transfer() (
+  local zip=$1 stamp size name dest dir result staged="" temp digest event
+  stamp=$(identity "$zip") || return 0
+  size=${stamp%%:*}
+  [ "$size" -ge 1000000 ] || return 0
+  sleep 3
+  [ "$(identity "$zip")" = "$stamp" ] || return 0
+  name=$(canonical "$zip") || return 1
+  dest=$(printf '%q' "$REMOTE_DIR/$name")
+  dir=$(printf '%q' "$REMOTE_DIR")
+
+  # The destination directory must exist. Write new data only to a unique
+  # staging file, excluded from the bulk backup until it is complete.
+  if ! result=$(remote "if [ -L $dest ]; then exit 1
+    elif [ -f $dest ]; then echo existing
+    elif [ -e $dest ]; then exit 1
+    else mktemp -- $dir/.atlas-takeout.XXXXXXXXXXXX.part
+    fi"); then
+    echo "REMOTE-CHECK-FAIL $name — local copy kept"
+    return 1
+  fi
+  if [[ $result == "$REMOTE_DIR"/.atlas-takeout.????????????.part ]]; then
+    staged=$result
+    temp=$(printf '%q' "$staged")
+    trap 'remote "rm -f -- $temp" || echo "STAGING-CLEANUP-FAIL $name"' EXIT
+    echo "TRANSFER-START $name → $HOST"
+    if ! send_stage "$zip" "$staged"; then
+      echo "TRANSFER-FAIL $name — local copy kept"
+      return 1
+    fi
+  elif [ "$result" != existing ]; then
+    echo "REMOTE-CHECK-FAIL $name — local copy kept"
+    return 1
+  fi
+
+  if ! digest=$(shasum -a 256 < "$zip") || [ "$(identity "$zip")" != "$stamp" ]; then
+    echo "LOCAL-CHECK-FAIL $name — local copy kept"
+    return 1
+  fi
+  digest=${digest%% *}
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+  if [ -n "$staged" ]; then
+    # Link only the verified bytes. ln -T fails atomically if another
+    # transfer created the destination after the initial check.
+    if ! remote "sum=\$(sha256sum < $temp) && [ \"\${sum%% *}\" = $digest ] && ln -T -- $temp $dest"; then
+      echo "TRANSFER-VERIFY-FAIL $name — failed checksum or publish, local copy kept"
+      return 1
+    fi
+    event=TRANSFERRED
+  else
+    if ! result=$(remote "[ -f $dest ] && [ ! -L $dest ] && sha256sum < $dest") ||
+       ! [[ ${result%% *} =~ ^[0-9a-f]{64}$ ]]; then
+      echo "REMOTE-CHECK-FAIL $name — local copy kept"
+      return 1
+    fi
+    if [ "${result%% *}" != "$digest" ]; then
+      echo "COLLISION $zip → $HOST:$REMOTE_DIR/$name — different contents, both kept. Rename or restart to retry."
+      return 3
+    fi
+    event=DUPLICATE-SKIP
+  fi
+
+  if [ "$(identity "$zip")" != "$stamp" ] || ! rm -- "$zip"; then
+    echo "LOCAL-CLEANUP-SKIPPED $name — source changed or could not be removed"
+    return 1
+  fi
+  echo "$event $name — matched SHA-256 on $HOST, removed local copy"
+)
+
+case "${1:-}" in
+  ""|--once) ;;
+  *) echo "usage: takeout-transfer.sh [--once]" >&2; exit 2 ;;
+esac
+# Do not rehash a conflicting multi-gigabyte ZIP on every poll.
+collisions=("")
+shopt -s nullglob
 while true; do
-  shopt -s nullglob
+  rc=0
   for zip in "$DL"/$PHOTOS_GLOB; do
-    [ -e "$zip" ] || continue
-    # skip if a matching part is still downloading
-    [ -e "$zip.crdownload" ] && continue
-
-    # size-stability check: same size across a short interval = download done
-    s1=$(stat -f%z "$zip" 2>/dev/null || echo 0)
-    sleep 3
-    s2=$(stat -f%z "$zip" 2>/dev/null || echo 0)
-    [ "$s1" != "$s2" ] && continue          # still growing
-    [ "$s1" -lt 1000000 ] && continue        # too small / partial
-
-    name=$(canonical "$zip")
-
-    # already on atlas with identical size -> local is a duplicate
-    rsize=$(remote_size "$name")
-    if [ -n "$rsize" ] && [ "$rsize" = "$s1" ]; then
-      rm -f "$zip"
-      echo "DUPLICATE-SKIP $name ($((s1/1024/1024/1024))G) — bereits auf atlas, lokale Kopie gelöscht"
-      continue
-    fi
-
-    echo "TRANSFER-START $name ($((s1/1024/1024/1024))G) → atlas (LAN)"
-    if rsync -a -s --partial --timeout=120 -- "$zip" "$HOST:$REMOTE_DIR/$name"; then
-      rsize=$(remote_size "$name")
-      if [ "$rsize" = "$s1" ]; then
-        rm -f "$zip"
-        echo "TRANSFERRED $name → atlas (verifiziert, Mac-Kopie gelöscht)"
-      else
-        echo "TRANSFER-VERIFY-FAIL $name — atlas=$rsize lokal=$s1, behalte lokale Kopie"
-      fi
-    else
-      echo "RSYNC-FEHLER $name (exit $?) — retry beim nächsten Durchlauf"
-    fi
+    for blocked in "${collisions[@]}"; do
+      [ "$blocked" != "$zip" ] || continue 2
+    done
+    transfer "$zip" || {
+      [ "$?" != 3 ] || collisions+=("$zip")
+      rc=1
+    }
   done
-  shopt -u nullglob
+  [ "${1:-}" != --once ] || exit "$rc"
   sleep 30
 done

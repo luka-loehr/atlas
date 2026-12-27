@@ -149,7 +149,6 @@ final class DemoStore: @unchecked Sendable {
     private var sharesList: [Share] = []
     private var nextAlbumID = 100
     private var nextFolderID = 500
-    private var nextFileID = 900
 
     let s3Buckets: [DemoS3Bucket] = [
         DemoS3Bucket(
@@ -200,7 +199,6 @@ final class DemoStore: @unchecked Sendable {
             sharesList = Self.makeShares()
             nextAlbumID = 100
             nextFolderID = 500
-            nextFileID = 900
         }
     }
 
@@ -208,10 +206,6 @@ final class DemoStore: @unchecked Sendable {
 
     func photo(id: String) -> DemoPhoto? {
         lock.withLock { photos.first { $0.id == id } }
-    }
-
-    func activePhotos() -> [DemoPhoto] {
-        lock.withLock { photos.filter { !$0.archived && !$0.trashed && !$0.locked } }
     }
 
     func timelineIndex() -> [PhotoClient.TimelineBucket] {
@@ -787,14 +781,26 @@ final class DemoStore: @unchecked Sendable {
         }
     }
 
-    func driveMove(files: [Int], folders: [Int], to target: Int?) {
+    func driveMove(files: [Int], folders: [Int], to target: Int?) throws {
+        enum MoveError: Error { case invalidDestination }
         let fileSet = Set(files)
         let folderSet = Set(folders)
-        lock.withLock {
+        try lock.withLock {
+            // The picker can be stale. Check the entire destination path
+            // before changing any part of a mixed selection.
+            let byID = Dictionary(uniqueKeysWithValues: driveFolders.map { ($0.id, $0) })
+            var blocked = folderSet
+            var cursor = target
+            while let id = cursor {
+                guard blocked.insert(id).inserted, let folder = byID[id] else {
+                    throw MoveError.invalidDestination
+                }
+                cursor = folder.parentID
+            }
             for i in driveFiles.indices where fileSet.contains(driveFiles[i].id) {
                 driveFiles[i].folderID = target
             }
-            for i in driveFolders.indices where folderSet.contains(driveFolders[i].id) && driveFolders[i].id != target {
+            for i in driveFolders.indices where folderSet.contains(driveFolders[i].id) {
                 driveFolders[i].parentID = target
             }
         }

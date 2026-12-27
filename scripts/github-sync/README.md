@@ -72,6 +72,11 @@ file and the weekly report.
 - a failed repo is retried next hour; the run fails and mails, and the hourly
   check keeps mailing while `failed` is not empty.
 
+An empty clone has no refs and no commit at HEAD. If the listed default
+branch vanishes during a fetch but other refs or a stale checkout remain,
+the sync preserves the checkout, reports failure and retries with the next
+repository listing. Git errors and timeouts also fail the check.
+
 ## Use
 
 ```bash

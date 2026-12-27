@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# disk-guard — notice that root is filling up, and tell someone.
-#
-# atlas has ONE physical device (nvme0n1, a single 950 G LVM volume). The photo
-# library, Postgres, every service and every backup live on it. Filling root
-# does not just stop builds, it takes out the recovery artefacts at the same
-# moment. On 2026-07-27 the volume went 75% -> 84% in about twenty minutes of
-# parallel `cargo test --workspace` runs (~1.8 G/min) and nothing noticed.
+# Monitor root and independently mounted storage pools. Never sum their
+# capacities. A loop device can share its physical storage with root.
 #
 #   ./disk-guard.sh                 check + alert if needed   (what the timer runs)
 #   ./disk-guard.sh --status        print current state, never alerts
@@ -72,8 +67,15 @@ esac
 
 # --- measure ---------------------------------------------------------------
 
-read -r _ total used avail _ < <(df -P -B1 "$MOUNT" | tail -1)
-[[ -n "${avail:-}" ]] || { echo "disk-guard: cannot read df for $MOUNT" >&2; exit 2; }
+export LC_ALL=C
+measure() {
+    local row
+    row=$(df -B1 --output=size,used,avail -- "$1" | tail -1) || return 1
+    read -r total used avail <<< "$row"
+    [[ $total =~ ^[0-9]+$ && $used =~ ^[0-9]+$ && $avail =~ ^-?[0-9]+$ ]] || return 1
+    ((used + avail > 0))
+}
+measure "$MOUNT" || { echo "disk-guard: cannot read df for $MOUNT" >&2; exit 2; }
 
 # df's Use% is used/(used+avail): it excludes the root-reserved blocks from the
 # denominator, so it is the number a non-root writer actually runs out against.
@@ -148,42 +150,87 @@ fi
 
 rank() { case "$1" in ok) echo 0 ;; warn) echo 1 ;; critical) echo 2 ;; emergency) echo 3 ;; esac; }
 
-line="disk-guard: $level — $reason (burn ${burn_gib_min} G/min)"
+# Only the primary mount has a build floor and trend. Explicitly configured
+# pools must be mounted. Auto-detected pools are optional on smaller hosts.
+primary_level=$level
+primary_used=$used
+pools=()
+details=""
+if [[ $mode != require ]]; then
+    IFS=: read -r -a paths <<< "${DISK_GUARD_POOLS-/var/lib/kiste:/var/lib/atlas-render:/srv/bulk:/srv/bulk-backup}"
+    for path in ${paths[@]+"${paths[@]}"}; do
+        [[ -n "$path" && "$path" != "$MOUNT" ]] || continue
+        if ! mountpoint -q -- "$path"; then
+            [[ -n "${DISK_GUARD_POOLS+x}" ]] || continue
+            severity=critical summary="not mounted"
+            used=0 avail=0 total=0 percent=-1
+        elif measure "$path"; then
+            percent=$(((used * 100 + used + avail - 1) / (used + avail)))
+            severity=ok
+            if ((percent >= EMERG_PCT)); then severity=emergency
+            elif ((percent >= CRIT_PCT)); then severity=critical
+            elif ((percent >= WARN_PCT)); then severity=warn
+            fi
+            summary="$percent% used, $((avail/GIB)) G free"
+        else
+            severity=critical summary="unreadable"
+            used=0 avail=0 total=0 percent=-1
+        fi
+        pools+=("$path" "$severity" "$percent" "$used" "$avail" "$total")
+        details+="  $path $severity — $summary"$'\n'
+        if [[ $severity != ok ]]; then
+            reason+=" | $path $severity — $summary"
+            if (($(rank "$severity") > $(rank "$level"))); then level=$severity; fi
+        fi
+    done
+fi
+line="disk-guard: $level — $MOUNT $reason (primary burn ${burn_gib_min} G/min)"
 
 # --- write state + json (check mode owns the sample; the others must not
 #     disturb the burn-rate window) ---------------------------------------
 
 write_json() {
-    mkdir -p -m 700 "$STATE_DIR"
+    mkdir -p -m 700 "$STATE_DIR" || return 1
     local tmp
     tmp=$(mktemp "$STATE_DIR/.disk.json.XXXXXX") || return 1
-    cat > "$tmp" <<EOF
-{
-  "checked_at": "$(date -u -d "@$now" +%FT%TZ)",
-  "mount": "$MOUNT",
-  "level": "$level",
-  "percent_used": $pct,
-  "used_gib": $used_gib,
-  "free_gib": $avail_gib,
-  "total_gib": $total_gib,
-  "floor_gib": $FLOOR_GIB,
-  "burn_gib_per_min": $burn_gib_min,
-  "minutes_to_floor": $proj_min,
-  "reason": "$reason"
-}
-EOF
-    mv -f "$tmp" "$JSON"
+    if ! python3 - "$now" "$MOUNT" "$level" "$primary_level" "$pct" "$used_gib" \
+        "$avail_gib" "$total_gib" "$FLOOR_GIB" "$burn_gib_min" "$proj_min" "$reason" \
+        ${pools[@]+"${pools[@]}"} > "$tmp" <<'PYJSON'
+import datetime, json, sys
+
+(ts, mount, level, primary, pct, used, free, size, floor, rate, eta, reason, *rows) = sys.argv[1:]
+pools = []
+for i in range(0, len(rows), 6):
+    path, severity, percent, u, f, s = rows[i:i+6]
+    pools.append(dict(mount=path, level=severity,
+                      percent_used=None if percent == "-1" else int(percent),
+                      used_bytes=int(u), free_bytes=int(f), total_bytes=int(s)))
+stamp = datetime.datetime.fromtimestamp(int(ts), datetime.timezone.utc)
+print(json.dumps(dict(checked_at=stamp.strftime("%FT%TZ"), mount=mount,
+                      level=level, primary_level=primary, percent_used=int(pct),
+                      used_gib=int(used), free_gib=int(free), total_gib=int(size),
+                      floor_gib=int(floor), burn_gib_per_min=float(rate),
+                      minutes_to_floor=int(eta), reason=reason, pools=pools), indent=2))
+PYJSON
+    then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv -fT "$tmp" "$JSON" || { rm -f "$tmp"; return 1; }
 }
 
 case "$mode" in
     status)
         echo "$line"
+        printf '%s' "$details"
         echo "floor ${FLOOR_GIB} G; thresholds ${WARN_PCT}/${CRIT_PCT}/${EMERG_PCT}%"
         ((proj_min >= 0)) && echo "projected ${proj_min} min to the floor at the current rate"
         exit 0
         ;;
     json)
-        write_json; cat "$JSON"; exit 0
+        write_json || exit 2
+        cat "$JSON" || exit 2
+        exit 0
         ;;
     require)
         if ((avail_gib < FLOOR_GIB)); then
@@ -198,7 +245,8 @@ esac
 # --- check mode: decide whether to alert ------------------------------------
 
 echo "$line"
-write_json
+printf '%s' "$details"
+write_json || exit 2
 
 send=0 kind=""
 if [[ $level != ok ]]; then
@@ -213,11 +261,10 @@ fi
 
 if ((send)); then
     if [[ $kind == recovery ]]; then
-        report="atlas root is back under the thresholds: ${pct}% used, ${avail_gib} G free of ${total_gib} G. Previous alert level was ${last_alert_level}."
+        report="atlas storage recovered. $MOUNT is at ${pct}% used, ${avail_gib} G free of ${total_gib} G. Previous alert level was ${last_alert_level}."
     else
-        report="atlas root disk ${level}${kind:+ (${kind})}: ${reason}. ${used_gib} G used of ${total_gib} G, ${avail_gib} G free, burning ${burn_gib_min} G/min."
+        report="atlas storage ${level}${kind:+ (${kind})}: ${reason}. Primary $MOUNT has ${used_gib} G used of ${total_gib} G, ${avail_gib} G free, burning ${burn_gib_min} G/min."
         ((proj_min >= 0)) && report+=" At that rate the ${FLOOR_GIB} G build floor is ${proj_min} min away."
-        report+=" This is the only disk on the box — Postgres, the photo library and every backup share it."
     fi
     [[ -n $NOTE ]] && report="$NOTE $report"
     # "<3>" is journald's err priority prefix (SyslogLevelPrefix defaults to yes),
@@ -227,16 +274,19 @@ if ((send)); then
     last_alert_ts=$now last_alert_level=$level
 fi
 
-mkdir -p -m 700 "$STATE_DIR"
-state_tmp=$(mktemp "$STATE_DIR/.disk-guard.state.XXXXXX")
-cat > "$state_tmp" <<EOF
+state_tmp=$(mktemp "$STATE_DIR/.disk-guard.state.XXXXXX") || exit 2
+if ! cat > "$state_tmp" <<EOF
 prev_ts=$now
-prev_used=$used
+prev_used=$primary_used
 prev_proj_hot=$proj_hot
 last_alert_ts=$last_alert_ts
 last_alert_level=$last_alert_level
 EOF
-mv -f "$state_tmp" "$STATE"
+then
+    rm -f "$state_tmp"
+    exit 2
+fi
+mv -fT "$state_tmp" "$STATE" || exit 2
 
-# Exit non-zero at critical and above so `systemctl status` shows the unit red.
+# The timer accepts a reported critical level (1). Measurement errors exit 2.
 case "$level" in emergency | critical) exit 1 ;; *) exit 0 ;; esac

@@ -8,6 +8,46 @@ All notable changes to Atlas are documented in this file.
 - Persist daily admin request and upload counters across server restarts. Bound upload retries, progress updates, browser polling and storage listings. These limits cover Atlas operations only.
 - **Rollout pending.** The installer restarts PostgreSQL, the server and ML. Schedule a maintenance window or verify a replacement listener can take traffic before draining the old one. The first upgrade cannot recover prior in-memory usage. Plan the cutover at a UTC day boundary and verify that all three counters persist across a subsequent same-day restart.
 
+## [0.10.0] - 2026-12-27
+
+Atlas Files can show which folders use the most space, preview a sync and verify transferred bytes. The Apple apps handle large libraries more smoothly, and iOS checks stored originals before offering to free space.
+
+### What changed
+
+- **Files** adds `atlas files du`, complete paginated listings and resumable grouped views. Sync can check content before replacing local copies or pruning old files.
+- **Drive** batches catalog updates, makes folder changes atomic and uses indexed lookups. The Mac app retries failed listings and guards against partial deletions.
+- **Photos** verifies stored originals on demand. iOS limits cleanup to eligible single-resource items. Grid caching and thumbnail loading do less repeated work.
+- **Search** returns Unicode-safe excerpts and limits speech citations to matching timestamps. Cancelled searches release the embedding model.
+- **Rendering** avoids loading artifact lists for queue snapshots and checks disk space before downloads. A renewable lease distinguishes planned ML pauses from service failures.
+- **Phone automation** validates staged settings before applying them and checks available space for media with a known size.
+- **Sharing** checks stored sizes before resuming uploads and builds valid ZIP archives when only some items carry checksums.
+- **Networking** lets Files and S3 clients save an explicit Tailscale proxy in `~/.config/atlas/env` and use HTTP, HTTPS, SOCKS5 or SOCKS5H.
+- **Backups** compare restored tables with counts from the exact database snapshot. Bulk backups enforce one pruning limit per run and check removal totals before deleting retired mirrors.
+- **Apple apps** include grid cache files in storage totals and reject invalid demo folder moves before changing the selection.
+- **Operations** reports storage pools separately, checks all four service states, and validates proxy settings before switching configurations. The OpenAPI schema now declares required path parameters.
+
+## Follow-up to 0.9.0 - 2026-12-27
+
+### Changed
+- `atlas files sync` checks sizes before hashing and transfers up to eight files concurrently by default. Choose a limit from 1 to 32 with `-j`. A failed transfer stops new work, lets active transfers finish their cleanup and skips deletion. Host status checks start fewer processes. [#87](https://github.com/luka-loehr/atlas/pull/87)
+- `atlas doctor` runs remote checks in a single SSH session and reports missing disk data. Public hosting checks are optional without `ATLAS_DEV_DOMAIN`. Set `ATLAS_TAILSCALE_PROXY` explicitly for a userspace Tailscale HTTP proxy. Other hosts retain the system proxy settings. [#85](https://github.com/luka-loehr/atlas/pull/85)
+- Photo covers refresh in the background after the first load. Atlas scores multiple prompts in one pass over the library. [#88](https://github.com/luka-loehr/atlas/pull/88)
+- Video poster and preview jobs bound FFmpeg and x265 thread counts to leave CPU time for other work. [#84](https://github.com/luka-loehr/atlas/pull/84)
+- Development and test builds retain workspace line numbers with less debug data. macOS CI skips unrelated changes, and the review validator reuses parsed records. [#82](https://github.com/luka-loehr/atlas/pull/82) [#83](https://github.com/luka-loehr/atlas/pull/83) [#86](https://github.com/luka-loehr/atlas/pull/86)
+
+## [0.9.0] - 2026-12-27
+
+### Added
+- [GPU render queue](scripts/render/README.md) with a Tailscale-only Rust API and `atlas render`. The queue persists submissions, rotates between owners and admits work according to GPU memory, host memory, temperature and storage. It can stop a running Atlas ML service for a batch and restart it once idle.
+- Offline workers for Blender Cycles OptiX, EEVEE, FFmpeg, Remotion, hardware-accelerated Chromium, Python, Node.js, shell and native code. Blender supports persistent parallel workers, concurrent encoding and checked PNG checkpoints. Clients can fetch partial results, verify SHA-256 digests and explicitly purge completed jobs.
+- [Smartphone Automation API](scripts/phone/README.md) and `atlas phone` for named USB Android devices. Each device has an exclusive renewable lease, package allowlist and connection status. The API supports touch input, app control, screenshots, UI XML, screen recording and media transfer.
+- Separate credentials and source-IP checks for both optional services, scoped to job owners or assigned devices. Both installers use systemd.
+
+### Changed
+- Added JPEG XL preview decoding and upload recognition, plus asynchronous outbound connector webhooks.
+- Reduced redundant work in asset repair, text extraction, person cover selection and face grouping.
+- Fixed integer overflow in the demo renderer and restarted backup pagination on HTTP 409.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

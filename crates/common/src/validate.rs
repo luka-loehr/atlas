@@ -3,9 +3,9 @@
 
 /// S3-compatible bucket naming rules:
 /// - 3..=63 characters
-/// - lowercase ASCII letters, digits, and hyphens
+/// - lowercase ASCII letters, digits, hyphens, and dots
 /// - must begin and end with a letter or digit
-/// - must not look like an IPv4 address or contain consecutive hyphens (`--` is allowed in S3 except `sthree-`/`xn--`, we allow single hyphens cleanly and reject `..`)
+/// - reject IPv4-shaped names, adjacent dots, and a hyphen next to a dot
 pub fn is_valid_bucket_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     if !(3..=63).contains(&bytes.len()) {
@@ -31,7 +31,8 @@ pub fn is_valid_bucket_name(name: &str) -> bool {
 
 /// Normalizes and validates an S3 object key:
 /// - Strips leading `/` characters (S3 path-style URLs often start with `/`).
-/// - Allows trailing `/` ONLY for zero-byte folder marker objects if desired, or preserves clean keys up to 1024 UTF-8 bytes.
+/// - Allows up to 1024 UTF-8 bytes before collapsing repeated separators.
+/// - Preserves the trailing slash used by directory prefixes and folder markers.
 /// - Rejects empty keys, NUL/control characters (`< 0x20` or `0x7F`), backslashes, and `.` / `..` traversal segments.
 pub fn normalize_object_key(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start_matches('/');
@@ -41,20 +42,19 @@ pub fn normalize_object_key(raw: &str) -> Option<String> {
     if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\') {
         return None;
     }
-    for seg in trimmed.split('/') {
-        if seg == "." || seg == ".." {
+    // Build the normalized key in one pass without allocating a segment list
+    // for every object in a recursive listing.
+    let mut out = String::with_capacity(trimmed.len());
+    for segment in trimmed.split('/').filter(|s| !s.is_empty()) {
+        if matches!(segment, "." | "..") {
             return None;
         }
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(segment);
     }
-    // Collapse accidental double slashes (`a//b` -> `a/b`) while preserving trailing slash if folder marker
-    let trailing_slash = trimmed.ends_with('/');
-    let mut parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let mut out = parts.join("/");
-    parts.clear();
-    if trailing_slash {
+    if trimmed.ends_with('/') {
         out.push('/');
     }
     Some(out)
@@ -159,6 +159,25 @@ mod tests {
         assert_eq!(normalize_object_key(""), None);
         assert_eq!(normalize_object_key("/"), None);
         assert_eq!(normalize_object_key("bad\0key"), None);
+    }
+
+    #[test]
+    fn directory_keys_are_idempotent_and_limited_in_bytes() {
+        for (raw, expected) in [
+            ("///folder//nested///", "folder/nested/"),
+            ("//docs///a b", "docs/a b"),
+            ("photo/2026/夏/", "photo/2026/夏/"),
+        ] {
+            let key = normalize_object_key(raw).unwrap();
+            assert_eq!(key, expected);
+            assert_eq!(normalize_object_key(&key).as_deref(), Some(expected));
+        }
+        let max = "é".repeat(512);
+        assert!(normalize_object_key(&max).is_some());
+        assert!(normalize_object_key(&format!("{max}/")).is_none());
+        for invalid in ["///", "a//./b", "a//../", "a\\b", "a\x7f"] {
+            assert_eq!(normalize_object_key(invalid), None);
+        }
     }
 
     #[test]

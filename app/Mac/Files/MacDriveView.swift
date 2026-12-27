@@ -24,11 +24,9 @@ private struct MacDriveFolder: View {
 
     @Environment(AppModel.self) private var model
     @Environment(MacWindowState.self) private var window
-    @State private var listing = DriveListing()
-    @State private var loaded = false
-    @State private var failed = false
+    @State private var directory = DriveLoad<DriveListing>()
     @State private var selection: Set<String> = []
-    @State private var sort = [KeyPathComparator(\DriveRow.name, comparator: .localizedStandard)]
+    @State private var table = DriveTableData(foldersFirst: true)
     @State private var transfer = DriveTransfer()
     @State private var importing = false
     @State private var naming = false
@@ -40,29 +38,27 @@ private struct MacDriveFolder: View {
     @State private var dropping = false
 
     private var client: DriveClient { DriveClient(host: model.library.host) }
-    private var rows: [DriveRow] {
-        let all = DriveRow.rows(listing).sorted(using: sort)
-        // folders first, as the Finder can be set to
-        return all.filter(\.isFolder) + all.filter { !$0.isFolder }
-    }
 
     var body: some View {
-        // sorted once per update; the table, the overlay and the toolbar share it
-        let rows = self.rows
-        let selected = rows.filter { selection.contains($0.id) }
-        DriveTable(rows: rows, selection: $selection, sort: $sort, transfer: transfer, client: client,
+        let rows = table.rows
+        let selected = table.selected(selection)
+        let deleteTitle = selected.first?.isFolder == true ? "Delete Folder Permanently…" : "Move to Deleted Files"
+        DriveTable(rows: rows, selection: $selection, sort: $table.sort, transfer: transfer, client: client,
                    open: open, menu: menu)
             .overlay {
-                if loaded && rows.isEmpty {
+                if directory.failed {
+                    DriveLoadFailure(showingPrevious: !rows.isEmpty) { Task { await load() } }
+                } else if directory.value != nil && rows.isEmpty {
                     ContentUnavailableView("No Files", systemImage: "folder",
                                            description: Text("Drag files here from the Finder, or choose File › Upload Files…"))
-                } else if !loaded {
-                    if failed { ServerUnavailableView() } else { ProgressView() }
+                } else if directory.value == nil {
+                    ProgressView()
                 }
             }
             .overlay(alignment: .bottom) { DriveTransferBar(transfer: transfer) }
             .overlay { if dropping { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 3).padding(4) } }
             .dropDestination(for: URL.self) { urls, _ in
+                guard transfer.uploading == nil else { return false }
                 upload(urls)
                 return true
             } isTargeted: { dropping = $0 }
@@ -74,13 +70,18 @@ private struct MacDriveFolder: View {
                         .help("New Folder")
                     Button("Upload Files", systemImage: "arrow.up.doc") { importing = true }
                         .help("Upload Files")
-                    Button("Delete", systemImage: "trash") { delete(selected) }
-                        .help("Move to Deleted Files")
-                        .disabled(selected.isEmpty)
+                        .disabled(transfer.uploading != nil)
+                    Button(deleteTitle, systemImage: "trash") { delete(selected) }
+                        .help(deleteTitle)
+                        .disabled(!DriveTableData.canDelete(selected))
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result { upload(urls) }
+                switch result {
+                case .success(let urls): upload(urls)
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled { transfer.failed = true }
+                }
             }
             .alert("New Folder", isPresented: $naming) {
                 TextField("Name", text: $newName)
@@ -112,16 +113,21 @@ private struct MacDriveFolder: View {
                 }
             }
             .quickLookPreview(Bindable(transfer).preview, in: transfer.previewItems)
+            .driveTransferAlert(Bindable(transfer).failed)
             .changeFailedAlert($changeFailed)
             .task { await load() }
+            .onChange(of: window.filesRefresh) {
+                if window.filesPath.last?.id == folder { Task { await load() } }
+            }
             .onAppear { publish() }
             .onChange(of: window.filesPath) { publish() }
     }
 
     private var subtitle: String {
+        guard let listing = directory.value else { return "" }
         let folders = listing.folders.count, files = listing.files.count
         if !selection.isEmpty { return "\(selection.count) of \(folders + files) Selected" }
-        guard loaded, folders + files > 0 else { return "" }
+        guard folders + files > 0 else { return "" }
         var parts: [String] = []
         if folders > 0 { parts.append(folders == 1 ? "1 Folder" : "\(folders) Folders") }
         if files > 0 { parts.append(files == 1 ? "1 File" : "\(files) Files") }
@@ -132,18 +138,17 @@ private struct MacDriveFolder: View {
     private func publish() {
         let current = window.filesPath.last?.id
         guard current == folder else { return }
-        window.upload = { importing = true }
+        window.upload = { if transfer.uploading == nil { importing = true } }
         window.newFolder = { naming = true }
     }
 
     private func load() async {
-        do {
-            listing = try await client.list(folder: folder)
-            loaded = true
-            failed = false
-        } catch {
-            if !loaded { failed = true }
+        let fresh = await directory.loadTable(foldersFirst: true, sort: table.sort) {
+            try await client.list(folder: folder)
         }
+        guard let fresh else { return }
+        table.install(fresh)
+        selection = Set(table.selected(selection).map(\.id))
     }
 
     private func open(_ row: DriveRow) {
@@ -151,20 +156,22 @@ private struct MacDriveFolder: View {
         case .folder(let f):
             window.filesPath.append(DriveCrumb(id: f.id, name: f.name))
         case .file(let f):
-            transfer.quickLook(f, among: listing.files, client: client)
+            transfer.quickLook(f, client: client)
         }
     }
 
     private func menu(_ ids: Set<String>) -> [DriveMenuItem] {
-        let rows = self.rows.filter { ids.contains($0.id) }
+        let rows = table.selected(ids)
         guard !rows.isEmpty else {
-            return [.init("New Folder") { naming = true }, .init("Upload Files…") { importing = true }]
+            var items = [DriveMenuItem("New Folder") { naming = true }]
+            if transfer.uploading == nil { items.append(.init("Upload Files…") { importing = true }) }
+            return items
         }
         var items: [DriveMenuItem] = []
         if rows.count == 1 { items.append(.init("Open") { open(rows[0]) }) }
         let files = rows.compactMap(\.file)
         if !files.isEmpty {
-            if files.count == 1 { items.append(.init("Quick Look") { transfer.quickLook(files[0], among: listing.files, client: client) }) }
+            if files.count == 1 { items.append(.init("Quick Look") { transfer.quickLook(files[0], client: client) }) }
             items.append(.init(files.count == 1 ? "Download" : "Download \(files.count) Files") { transfer.download(files, client: client) })
             items.append(.init("Share…") { transfer.share(files, client: client) })
         }
@@ -195,26 +202,26 @@ private struct MacDriveFolder: View {
     }
 
     private func delete(_ rows: [DriveRow]) {
+        guard DriveTableData.canDelete(rows) else { return }
         let files = rows.compactMap { $0.file?.id }
         if files.count < rows.count, rows.count == 1, let f = rows[0].folder {
             deletingFolder = f
             return
         }
-        guard !files.isEmpty else { return }
+        guard !files.isEmpty, files.count == rows.count else { return }
         change { try await client.trashFiles(files) }
     }
 
     private func upload(_ urls: [URL]) {
         Task {
-            let failed = await transfer.upload(urls, to: folder, client: client)
-            if failed { changeFailed = true }
+            if await transfer.upload(urls, to: folder, client: client) { transfer.failed = true }
             await load()
         }
     }
 
     private func change(_ op: @escaping () async throws -> Void) {
         Task {
-            do { try await op() } catch { changeFailed = true }
+            do { try await op() } catch { changeFailed = true; return }
             selection = []
             await load()
         }

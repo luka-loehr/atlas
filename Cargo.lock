@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-cli"
-version = "0.8.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "atlas-common",
@@ -145,11 +145,13 @@ dependencies = [
  "clap",
  "futures-util",
  "md-5",
+ "nix 0.32.0",
  "reqwest",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tokio",
  "tokio-util",
  "url",
@@ -157,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-common"
-version = "0.8.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -172,10 +174,9 @@ dependencies = [
 
 [[package]]
 name = "atlas-core"
-version = "0.8.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
- "atlas-common",
  "deadpool-postgres",
  "futures-util",
  "image",
@@ -188,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-ml"
-version = "0.8.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "atlas-core",
@@ -210,8 +211,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-phoned"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "tower",
+]
+
+[[package]]
+name = "atlas-renderd"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "libc",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "subtle",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "atlas-server"
-version = "0.8.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "atlas-common",
@@ -925,6 +963,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1035,6 +1083,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
 
 [[package]]
+name = "futures-io"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
+
+[[package]]
 name = "futures-macro"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1064,9 +1118,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
+ "futures-io",
  "futures-macro",
  "futures-sink",
  "futures-task",
+ "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -2393,6 +2449,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -2412,12 +2469,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http 0.6.11",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
  "webpki-roots",
 ]
@@ -2885,6 +2944,16 @@ dependencies = [
  "pkg-config",
  "toml",
  "version-compare",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]
@@ -3548,6 +3617,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

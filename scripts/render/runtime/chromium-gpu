@@ -1,0 +1,22 @@
+#!/bin/bash
+# Keep an X11 display for Vulkan / Dawn even with headless callers.
+set -eu
+opts=()
+browser=(/usr/bin/chromium)
+for arg in "$@"; do
+    case "$arg" in
+        --headless|--headless=*|--disable-gpu|--disable-gpu-rasterization|--use-angle=*|--use-gl=*) ;;
+        --remote-debugging-pipe)
+            # xvfb-run reserves FD 3 for diagnostics. Keep Playwright's pipe
+            # open across it and restore the original number before exec.
+            exec 9<&3
+            browser=(bash -c 'exec /usr/bin/chromium "$@" 3<&9 9<&-' chromium)
+            opts+=("$arg")
+            ;;
+        *) opts+=("$arg") ;;
+    esac
+done
+exec xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' \
+    "${browser[@]}" "${opts[@]}" --enable-gpu --ignore-gpu-blocklist --use-angle=vulkan \
+    --enable-features=Vulkan --disable-vulkan-surface --enable-unsafe-webgpu \
+    --disable-software-rasterizer

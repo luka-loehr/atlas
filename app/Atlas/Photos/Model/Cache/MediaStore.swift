@@ -147,23 +147,30 @@ final class MediaStore: @unchecked Sendable {
 
     // MARK: Paths
 
-    private static func safe(_ id: String) -> String {
-        String(id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "_" })
+    /// Content hashes normally already are valid filenames. Keep the existing
+    /// Unicode mapping for any other IDs so existing caches stay readable.
+    static func safe(_ id: String) -> String {
+        if id.utf8.allSatisfy({ byte in
+            switch byte {
+            case 45, 48...57, 65...90, 95, 97...122: true // - 0-9 A-Z _ a-z
+            default: false
+            }
+        }) { return id }
+        return String(id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "_" })
     }
 
-    /// 256 shard directories keep each directory small.
-    private static func shard(_ id: String) -> String { String(safe(id).prefix(2)) }
-
-    /// Where the grid thumbnail of `id` lives (whether or not it is there yet).
+    /// Where the grid thumbnail lives (whether or not it is there yet).
     func thumbURL(_ id: String) -> URL {
-        thumbDirectory.appendingPathComponent(Self.shard(id), isDirectory: true)
-            .appendingPathComponent(Self.safe(id) + ".webp")
+        let name = Self.safe(id)
+        return thumbDirectory.appendingPathComponent(String(name.prefix(2)), isDirectory: true)
+            .appendingPathComponent(name + ".webp")
     }
 
     private func budgetedURL(_ key: Key, ext: String) -> URL {
-        directory.appendingPathComponent(key.kind.rawValue, isDirectory: true)
-            .appendingPathComponent(Self.shard(key.id), isDirectory: true)
-            .appendingPathComponent("\(Self.safe(key.id)).\(ext)")
+        let name = Self.safe(key.id)
+        return directory.appendingPathComponent(key.kind.rawValue, isDirectory: true)
+            .appendingPathComponent(String(name.prefix(2)), isDirectory: true)
+            .appendingPathComponent("\(name).\(ext)")
     }
 
     private func makeParent(of url: URL) throws {
@@ -214,7 +221,7 @@ final class MediaStore: @unchecked Sendable {
         if key.kind == .thumb {
             let dest = thumbURL(key.id)
             do {
-                let shard = Self.shard(key.id)
+                let shard = dest.deletingLastPathComponent().lastPathComponent
                 if !lock.withLock({ thumbShards.contains(shard) }) {
                     try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                     lock.withLock { _ = thumbShards.insert(shard) }
@@ -455,9 +462,10 @@ final class MediaStore: @unchecked Sendable {
         var bytes: Int64 = 0
         var shards: Set<String> = []
         let keys: [URLResourceKey] = [.fileSizeKey, .isDirectoryKey]
+        let keySet = Set(keys)
         if let e = fm.enumerator(at: thumbDirectory, includingPropertiesForKeys: keys) {
             for case let url as URL in e {
-                let v = try? url.resourceValues(forKeys: Set(keys))
+                let v = try? url.resourceValues(forKeys: keySet)
                 if v?.isDirectory == true { shards.insert(url.lastPathComponent); continue }
                 guard url.pathExtension == "webp" else { continue }
                 found.insert(url.deletingPathExtension().lastPathComponent)
@@ -479,11 +487,12 @@ final class MediaStore: @unchecked Sendable {
         migrateLegacyOriginals()
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .contentModificationDateKey, .isDirectoryKey]
+        let keySet = Set(keys)
         for kind in Kind.allCases where kind != .thumb {
             let root = directory.appendingPathComponent(kind.rawValue, isDirectory: true)
             guard let e = fm.enumerator(at: root, includingPropertiesForKeys: keys) else { continue }
             for case let url as URL in e {
-                let v = try? url.resourceValues(forKeys: Set(keys))
+                let v = try? url.resourceValues(forKeys: keySet)
                 if v?.isDirectory == true { dirs.insert(url.path); continue }
                 if url.pathExtension == "vmeta" { continue }
                 let key = Key(kind, url.deletingPathExtension().lastPathComponent)

@@ -168,7 +168,7 @@ async fn create(State(app): State<AppState>, Json(b): Json<NewShare>) -> ApiResu
         if let Some(row) = existing {
             let id: String = row.get(0);
             if row.get::<_, String>(6) == "failed" {
-                album_changed(&app, album).await?;
+                follow::sync_album(&app, &c, album).await?;
                 let row = c
                     .query_one(
                         &format!("SELECT {SHARE_COLS} FROM shares WHERE id = $1"),
@@ -310,6 +310,7 @@ async fn stop(State(app): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiR
     // the row goes first, so a running upload stops at its next file
     c.execute("DELETE FROM shares WHERE id = $1", &[&id])
         .await?;
+    drop(c);
     if let Some(remote) = Remote::new(&app) {
         remote.delete(&id).await.map_err(|e| {
             tracing::warn!("share {id}: remote delete failed, the Worker's cron will: {e:#}");

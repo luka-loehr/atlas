@@ -140,6 +140,13 @@ pub(crate) fn require_dev_domain() -> &'static str {
     })
 }
 
+/// Standalone clients can read a single network setting without initializing
+/// or validating the SSH, Wake-on-LAN and public hosting configuration.
+pub(crate) fn tailscale_proxy() -> Option<String> {
+    const KEY: &str = "ATLAS_TAILSCALE_PROXY";
+    env::var(KEY).ok().or_else(|| env_file_vars().remove(KEY))
+}
+
 /// Optional config file `~/.config/atlas/env`: plain KEY=VALUE lines, lines
 /// starting with '#' are comments, surrounding quotes around values are
 /// stripped. Keeps personal addresses out of shell profiles and the repo.

@@ -88,6 +88,8 @@ final class PhotoGridController: UIViewController, UICollectionViewDataSource, U
         pinch.delegate = self
         pinch.cancelsTouchesInView = false
         collectionView.addGestureRecognizer(pinch)
+        // The first SwiftUI update can arrive before UIKit loads the view.
+        if let config { apply(config) }
         #if targetEnvironment(simulator)
         benchmark = PhotoGridBenchmark.startIfAsked(self)
         #endif
@@ -387,7 +389,7 @@ final class PhotoGridController: UIViewController, UICollectionViewDataSource, U
             let id = assets[i].id
             keep.insert(id)
             guard prefetchTickets[id] == nil, prefetchOps[id] == nil, tiles.cachedSharp(id) == nil else { continue }
-            if tiles.mini(id) != nil {
+            if tiles.has(id) {
                 // the tile into RAM ahead of the cell
                 prefetchOps[id] = tiles.requestSharp(id, priority: .low) { [weak self] _ in
                     self?.prefetchOps[id] = nil

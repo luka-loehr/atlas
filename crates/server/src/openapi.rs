@@ -121,12 +121,22 @@ pub const REGISTERED_OPERATIONS: &[(&str, &[&str])] = &[
 ];
 
 fn op(tag: &str, operation_id: &str, summary: &str, ok_desc: &str) -> Value {
+    op_with_status(tag, operation_id, summary, "200", ok_desc)
+}
+
+fn op_with_status(
+    tag: &str,
+    operation_id: &str,
+    summary: &str,
+    success_status: &str,
+    ok_desc: &str,
+) -> Value {
     json!({
         "tags": [tag],
         "operationId": operation_id,
         "summary": summary,
         "responses": {
-            "200": { "description": ok_desc },
+            (success_status): { "description": ok_desc },
             "401": { "$ref": "#/components/responses/Unauthorized" },
             "403": { "$ref": "#/components/responses/Forbidden" },
             "429": { "$ref": "#/components/responses/RateLimited" }
@@ -134,8 +144,47 @@ fn op(tag: &str, operation_id: &str, summary: &str, ok_desc: &str) -> Value {
     })
 }
 
+fn check_assets_exist() -> Value {
+    let mut operation = op(
+        "Photos",
+        "checkAssetsExist",
+        "Check catalog membership for uploads or verify live originals for device cleanup",
+        "Matching content hashes",
+    );
+    operation["requestBody"] = json!({
+        "required": true,
+        "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["hashes"],
+            "properties": {
+                "hashes": { "type": "array", "maxItems": 10000, "items": { "type": "string" } },
+                "verify_originals": {
+                    "type": "boolean", "default": false,
+                    "description": "Recompute SHA-256 from the original files and exclude trash. Maximum 200 hashes in this mode."
+                }
+            },
+            "if": { "required": ["verify_originals"], "properties": { "verify_originals": { "const": true } } },
+            "then": { "properties": { "hashes": { "maxItems": 200 } } }
+        } } }
+    });
+    operation["responses"]["200"]["content"] = json!({
+        "application/json": { "schema": {
+            "type": "object",
+            "required": ["have"],
+            "properties": {
+                "have": { "type": "array", "items": { "type": "string" } },
+                "verified_originals": {
+                    "type": "boolean", "const": true,
+                    "description": "Only present after verification. Require true and membership in have before freeing local space."
+                }
+            }
+        } }
+    });
+    operation
+}
+
 pub fn spec() -> Value {
-    json!({
+    let mut doc = json!({
         "openapi": "3.1.0",
         "info": {
             "title": "Atlas Storage, Media & AI Search API",
@@ -254,7 +303,7 @@ pub fn spec() -> Value {
             "/s3/{bucket}": {
                 "get": op("S3", "s3GetBucket", "S3 ListObjectsV2, ListObjects, GetBucketLocation, GetBucketVersioning, or ListMultipartUploads", "S3 XML response"),
                 "put": op("S3", "s3CreateBucket", "S3 CreateBucket", "Bucket created"),
-                "delete": op("S3", "s3DeleteBucket", "S3 DeleteBucket (204)", "Bucket deleted"),
+                "delete": op_with_status("S3", "s3DeleteBucket", "S3 DeleteBucket (204)", "204", "Bucket deleted"),
                 "head": op("S3", "s3HeadBucket", "S3 HeadBucket", "Bucket exists"),
                 "post": op("S3", "s3DeleteObjects", "S3 batch DeleteObjects (`?delete`)", "DeleteResult XML")
             },
@@ -263,7 +312,7 @@ pub fn spec() -> Value {
                 "put": op("S3", "s3PutObject", "S3 PutObject, CopyObject (`x-amz-copy-source`), or UploadPart (`?partNumber=&uploadId=`)", "ETag header or CopyObjectResult XML"),
                 "head": op("S3", "s3HeadObject", "S3 HeadObject", "Object metadata headers"),
                 "post": op("S3", "s3PostObject", "S3 CreateMultipartUpload (`?uploads`) or CompleteMultipartUpload (`?uploadId=`)", "Multipart XML result"),
-                "delete": op("S3", "s3DeleteObject", "S3 DeleteObject or AbortMultipartUpload (`?uploadId=`)", "204 No Content")
+                "delete": op_with_status("S3", "s3DeleteObject", "S3 DeleteObject or AbortMultipartUpload (`?uploadId=`)", "204", "204 No Content")
             },
             // Developer Media Search
             "/v1/media/search": {
@@ -283,7 +332,7 @@ pub fn spec() -> Value {
             "/v1/timeline": { "get": op("Photos", "getTimelineIndex", "Monthly timeline index with counts and validators", "Timeline index") },
             "/v1/timeline/{bucket}": { "get": op("Photos", "getTimelineMonth", "Columnar asset list for a month (`YYYY-MM` or `undated`)", "Columnar assets") },
             "/v1/assets": { "put": op("Photos", "uploadAsset", "Streaming content-addressed photo/video upload (synced into `media` bucket)", "Upload result") },
-            "/v1/assets/exists": { "post": op("Photos", "checkAssetsExist", "Check which SHA-256 content hashes already exist (max 10,000)", "Existing hash subset") },
+            "/v1/assets/exists": { "post": check_assets_exist() },
             "/v1/assets/favorite": { "post": op("Photos", "setAssetsFavorite", "Mark or unmark assets as favorites", "Updated count") },
             "/v1/assets/archive": { "post": op("Photos", "setAssetsArchived", "Archive or unarchive assets", "Updated count") },
             "/v1/assets/lock": { "post": op("Photos", "setAssetsLocked", "Move assets into or out of the locked view", "Updated count") },
@@ -646,7 +695,27 @@ pub fn spec() -> Value {
                 }
             }
         }
-    })
+    });
+
+    // Path Item parameters apply to every operation on the route.
+    for (path, item) in doc["paths"].as_object_mut().expect("paths object") {
+        let parameters: Vec<_> = path
+            .split('/')
+            .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
+            .map(|name| {
+                json!({
+                    "name": name,
+                    "in": "path",
+                    "required": true,
+                    "schema": { "type": "string" }
+                })
+            })
+            .collect();
+        if !parameters.is_empty() {
+            item["parameters"] = Value::Array(parameters);
+        }
+    }
+    doc
 }
 
 pub async fn serve_openapi() -> Json<Value> {
@@ -656,6 +725,46 @@ pub async fn serve_openapi() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_templates_declare_each_parameter_once_for_all_methods() {
+        let doc = spec();
+        for (path, item) in doc["paths"].as_object().unwrap() {
+            let names: Vec<_> = path
+                .split('{')
+                .skip(1)
+                .map(|part| part.split_once('}').unwrap().0)
+                .collect();
+            if names.is_empty() {
+                assert!(item.get("parameters").is_none(), "{path}");
+                continue;
+            }
+            let params = item["parameters"]
+                .as_array()
+                .unwrap_or_else(|| panic!("missing path parameters on {path}"));
+            assert_eq!(params.len(), names.len(), "{path}");
+            for (param, name) in params.iter().zip(names) {
+                assert_eq!(param["name"], name, "{path}");
+                assert_eq!(param["in"], "path", "{path}");
+                assert_eq!(param["required"], true, "{path}");
+                assert_eq!(param["schema"]["type"], "string", "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn s3_deletes_return_no_content_but_batch_and_native_deletes_return_ok() {
+        let doc = spec();
+        let paths = &doc["paths"];
+        for path in ["/s3/{bucket}", "/s3/{bucket}/{key}"] {
+            let responses = &paths[path]["delete"]["responses"];
+            assert!(responses["204"]["description"].is_string(), "{path}");
+            assert!(responses["204"].get("content").is_none(), "{path}");
+            assert!(responses.get("200").is_none(), "{path}");
+        }
+        assert!(paths["/s3/{bucket}"]["post"]["responses"]["200"].is_object());
+        assert!(paths["/v1/buckets/{bucket}"]["delete"]["responses"]["200"].is_object());
+    }
 
     #[test]
     fn every_registered_operation_exists_in_openapi_spec() {

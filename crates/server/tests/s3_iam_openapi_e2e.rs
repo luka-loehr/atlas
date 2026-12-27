@@ -8,6 +8,9 @@
 //! - Bidirectional `files` <-> `/v1/drive` and `media` <-> `/v1/assets` + `/v1/media/search`
 //! - Migration 0017 lossless backfill of pre-existing `assets` and `drive_files`
 
+#[path = "support/aws_chunked.rs"]
+mod aws_chunked;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,7 +20,10 @@ use atlas_common::models::{
     CreateKeyRequest, CreateKeyResponse, ListObjectsResponse, MediaSearchResponse, PresignRequest,
     PresignResponse,
 };
-use atlas_common::s3::{EMPTY_SHA256, STREAMING_SHA256_PAYLOAD, sign_request_headers};
+use atlas_common::s3::{
+    ChunkSigContext, EMPTY_SHA256, STREAMING_SHA256_PAYLOAD, derive_signing_key,
+    parse_authorization_header, sign_request_headers,
+};
 use atlas_server::{App, AppState, Config, build_router, iam, photos, system};
 use chrono::Utc;
 use deadpool_postgres::Pool;
@@ -46,7 +52,7 @@ struct TestHarness {
     master_token: String,
     client: Client,
     temp_root: PathBuf,
-    _pool: Pool,
+    pool: Pool,
 }
 
 impl Drop for TestHarness {
@@ -175,7 +181,7 @@ async fn spawn_test_server() -> Option<TestHarness> {
         master_token,
         client: Client::new(),
         temp_root,
-        _pool: pool,
+        pool,
     })
 }
 
@@ -512,7 +518,6 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
 
     // 5e. Streaming `aws-chunked` upload (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`)
     let chunked_path = "/s3/projects/forms/chunked-note.txt";
-    let chunked_body = b"6;chunk-signature=00\r\nhello \r\n5;chunk-signature=00\r\nworld\r\n0;chunk-signature=00\r\n\r\n";
     let (auth, amz_date, sha) = sign_request_headers(
         ak,
         sk,
@@ -524,6 +529,19 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         STREAMING_SHA256_PAYLOAD,
         Utc::now(),
     );
+    let seed = parse_authorization_header(&auth).unwrap();
+    let scope = seed.scope;
+    let key = derive_signing_key(sk, &scope.date, &scope.region, &scope.service);
+    let ctx = ChunkSigContext {
+        signing_key: &key,
+        amz_date: &amz_date,
+        scope_str: &format!(
+            "{}/{}/{}/aws4_request",
+            scope.date, scope.region, scope.service
+        ),
+        seed_signature: &seed.signature,
+    };
+    let chunked_body = aws_chunked::build_signed_aws_chunked(&ctx, &[b"hello ", b"world"]);
     let chunked_put = h
         .client
         .put(format!("{}{chunked_path}", h.base_url))
@@ -531,7 +549,7 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         .header("Authorization", auth)
         .header("x-amz-date", amz_date)
         .header("x-amz-content-sha256", sha)
-        .body(chunked_body.to_vec())
+        .body(chunked_body)
         .send()
         .await
         .unwrap();
@@ -717,6 +735,8 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
     assert!(list_v2_xml.contains("<Prefix>forms/</Prefix>"));
     assert!(list_v2_xml.contains("<Key>copied-bundle.bin</Key>"));
 
+    check_bucket_pages(&h).await;
+
     // 5i. S3 Batch `POST /s3/projects?delete`
     let del_xml = r#"<Delete><Object><Key>copied-bundle.bin</Key></Object><Object><Key>forms/chunked-note.txt</Key></Object></Delete>"#;
     let del_resp = h
@@ -791,6 +811,7 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
             .any(|o| o.key == "Documents/Antraege/Familienversicherung-2026.pdf")
     );
 
+    check_drive_batch(&h).await;
     // 7. Unified `media` bucket <-> `assets` ingestion & `/v1/media/search`!
     let png_1x1: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
@@ -845,6 +866,13 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         .await
         .unwrap();
     assert_eq!(got_photo.as_ref(), png_1x1);
+    check_original_verification(&h, &asset_id, png_1x1).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        check_single_client_updates(&h, &asset_id),
+    )
+    .await
+    .expect("a request must never wait for its own database client");
 
     // 8. Regression guard: traversal uploadId (`../blobs`) on AbortMultipartUpload must 404 and leave blobs intact!
     let abort_trav = h
@@ -867,4 +895,462 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         .unwrap();
     assert_eq!(still_intact.status(), StatusCode::OK);
     assert_eq!(still_intact.bytes().await.unwrap().as_ref(), payload);
+}
+
+/// A single large directory must neither hide siblings nor repeat on the next page.
+async fn check_bucket_pages(h: &TestHarness) {
+    let c = h.pool.get().await.unwrap();
+    c.batch_execute(
+        "INSERT INTO objects (bucket, key, sha256, etag)
+         SELECT 'projects', 'pages/a/' || i, 'synthetic', 'test'
+           FROM generate_series(1, 10001) AS i;
+         INSERT INTO objects (bucket, key, sha256, etag) VALUES
+           ('projects','pages/b','synthetic','test'),
+           ('projects','pages/c/d','synthetic','test'),
+           ('projects','pages/e/f','synthetic','test'),
+           ('projects','pages/f','synthetic','test'),
+           ('projects','unicode/é→→1','synthetic','test'),
+           ('projects','unicode/é→→2','synthetic','test'),
+           ('projects','unicode/表','synthetic','test');",
+    )
+    .await
+    .unwrap();
+    let endpoint = format!("{}/v1/buckets/projects/objects", h.base_url);
+    let list = |cursor: &str| {
+        h.client
+            .get(&endpoint)
+            .query(&[
+                ("prefix", "pages/"),
+                ("delimiter", "/"),
+                ("limit", "2"),
+                ("cursor", cursor),
+            ])
+            .bearer_auth(&h.master_token)
+    };
+    let first: ListObjectsResponse = list("")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first.common_prefixes, ["pages/a/"]);
+    assert_eq!(first.objects[0].key, "pages/b");
+    assert!(first.is_truncated);
+    assert_eq!(first.next_cursor.as_deref(), Some("pages/b"));
+    let second: ListObjectsResponse = list(first.next_cursor.as_deref().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(second.objects.is_empty());
+    assert_eq!(second.common_prefixes, ["pages/c/", "pages/e/"]);
+    assert_eq!(second.next_cursor.as_deref(), Some("pages/e/"));
+    let last: ListObjectsResponse = list(second.next_cursor.as_deref().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(last.common_prefixes.is_empty());
+    assert_eq!(last.objects[0].key, "pages/f");
+    assert!(!last.is_truncated);
+    assert!(last.next_cursor.is_none());
+    let unicode: ListObjectsResponse = h
+        .client
+        .get(&endpoint)
+        .query(&[("prefix", "unicode/"), ("delimiter", "→→")])
+        .bearer_auth(&h.master_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unicode.common_prefixes, ["unicode/é→→"]);
+    assert_eq!(unicode.objects[0].key, "unicode/表");
+    let s3 = format!(
+        "{}/s3/projects?list-type=2&delimiter=/&prefix=pages/&max-keys=1",
+        h.base_url
+    );
+    for (suffix, marker) in [
+        ("", "pages/a/"),
+        ("&continuation-token=pages/a/", "pages/b"),
+        ("&start-after=pages/a/9", "pages/b"),
+    ] {
+        let xml = h
+            .client
+            .get(format!("{s3}{suffix}"))
+            .bearer_auth(&h.master_token)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            xml.contains(&format!(
+                "<NextContinuationToken>{marker}</NextContinuationToken>"
+            )),
+            "{xml}"
+        );
+    }
+    let xml = h
+        .client
+        .get(format!("{}/s3", h.base_url))
+        .bearer_auth(&h.master_token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(xml.contains("<Name>projects</Name><CreationDate>"));
+    for (bucket, status) in [
+        ("projects", StatusCode::OK),
+        ("missing", StatusCode::NOT_FOUND),
+    ] {
+        let res = h
+            .client
+            .head(format!("{}/s3/{bucket}", h.base_url))
+            .bearer_auth(&h.master_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status);
+    }
+}
+
+/// The same request can contain repeated IDs and different files that normalize
+/// to the same storage key. They still represent one catalog entry.
+async fn check_drive_batch(h: &TestHarness) {
+    let c = h.pool.get().await.unwrap();
+    let folder: i64 = c
+        .query_one(
+            "INSERT INTO drive_folders(name) VALUES ('before') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    c.execute(
+        "INSERT INTO drive_files (folder_id, name, hash, size_bytes)
+         SELECT $1, i || '.pdf', 'test', i FROM generate_series(1, 1200) i",
+        &[&folder],
+    )
+    .await
+    .unwrap();
+    let base = format!("{}/v1/drive", h.base_url);
+    let rename = |name| {
+        h.client
+            .patch(format!("{base}/folders/{folder}"))
+            .bearer_auth(&h.master_token)
+            .json(&serde_json::json!({"name": name}))
+    };
+    let start = std::time::Instant::now();
+    rename("after")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    eprintln!("Folder rename took {:?}", start.elapsed());
+    async fn count(c: &tokio_postgres::Client, prefix: &str) -> i64 {
+        c.query_one(
+            "SELECT COUNT(*) FROM objects WHERE bucket = 'files' AND key LIKE $1",
+            &[&prefix],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+    }
+    assert_eq!(count(&c, "after/%").await, 1200);
+    let directory: Value = h
+        .client
+        .get(format!("{base}/folders/{folder}"))
+        .bearer_auth(&h.master_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(directory["files"].as_array().unwrap().len(), 1200);
+    c.execute("UPDATE drive_files SET text = 'found here ' || repeat('x', 300000) || ' hidden' WHERE name = '1.pdf' AND folder_id = $1", &[&folder]).await.unwrap();
+    // Matching uses the full column, including text outside the snippet budget.
+    for route in ["drive/search", "buckets/files/objects"] {
+        let list = if route == "drive/search" {
+            "files"
+        } else {
+            "objects"
+        };
+        for term in ["found here", "hidden"] {
+            let hits: Value = h
+                .client
+                .get(format!("{}/v1/{route}", h.base_url))
+                .query(&[("q", term)])
+                .bearer_auth(&h.master_token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(hits[list].as_array().unwrap().len(), 1);
+            let snippet = hits[list][0]["snippet"].as_str().unwrap_or_default();
+            if term == "hidden" {
+                assert!(snippet.is_empty());
+            } else {
+                assert!(snippet.starts_with(term) && snippet.ends_with('…'));
+            }
+        }
+    }
+    let duplicates = c
+        .query(
+            "INSERT INTO drive_files (folder_id, name, hash, size_bytes)
+         VALUES ($1,'a/b.pdf','hash-one',1), ($1,'a-b.pdf','hash-two',2)
+         RETURNING id",
+            &[&folder],
+        )
+        .await
+        .unwrap();
+    let first: i64 = duplicates[0].get(0);
+    let second: i64 = duplicates[1].get(0);
+    let batch = |action: &str, body: Value| {
+        h.client
+            .post(format!("{base}/{action}"))
+            .bearer_auth(&h.master_token)
+            .json(&body)
+    };
+    for ids in [[second, first, second], [second, first, first]] {
+        let body = serde_json::json!({"ids":ids});
+        for action in ["trash", "restore"] {
+            batch(action, body.clone())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert_eq!(
+                count(&c, "after/a-b.pdf.trashed-%").await,
+                if action == "trash" { 2 } else { 0 }
+            );
+        }
+        let row = c
+            .query_one(
+                "SELECT drive_file_id, content_type, trashed_at IS NULL FROM objects
+             WHERE bucket = 'files' AND key = 'after/a-b.pdf'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, i64>(0), ids[2]);
+        assert_eq!(row.get::<_, String>(1), "application/pdf");
+        assert!(row.get::<_, bool>(2));
+    }
+
+    // Reject a catalog write after stale keys would have been removed.
+    // The folder name and every prior key must survive the failed PATCH.
+    c.batch_execute(
+        "ALTER TABLE objects ADD CONSTRAINT reject_rename CHECK (key NOT LIKE 'rejected/%')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rename("rejected").send().await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(count(&c, "after/%").await, 1201);
+    let name: String = c
+        .query_one("SELECT name FROM drive_folders WHERE id = $1", &[&folder])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(name, "after");
+    c.batch_execute("ALTER TABLE objects DROP CONSTRAINT reject_rename")
+        .await
+        .unwrap();
+
+    let leaf: i64 = c
+        .query_one(
+            "WITH chain AS (
+          INSERT INTO drive_folders(id, name, parent_id)
+          SELECT 10000 + n, 'x', CASE WHEN n > 1 THEN 9999 + n END
+          FROM generate_series(1, 270) n RETURNING id)
+          SELECT max(id) FROM chain",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    batch("move", serde_json::json!({"files":[first], "to":leaf}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(count(&c, &format!("{}a-b.pdf", "x/".repeat(270))).await, 1);
+}
+
+async fn check_original_verification(h: &TestHarness, id: &str, original: &[u8]) {
+    use serde_json::json;
+    let check = |body: Value| {
+        h.client
+            .post(format!("{}/v1/assets/exists", h.base_url))
+            .bearer_auth(&h.master_token)
+            .json(&body)
+            .send()
+    };
+    let strict = || check(json!({"hashes": [id, id, "absent"], "verify_originals": true}));
+    let catalog = || check(json!({"hashes": [id]}));
+    let yes = json!({"have": [id], "verified_originals": true});
+    let no = json!({"have": [], "verified_originals": true});
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), yes);
+    assert_eq!(
+        check(json!({"hashes": vec![id; 201], "verify_originals": true}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let c = h.pool.get().await.unwrap();
+    let path: String = c
+        .query_one("SELECT orig_path FROM assets WHERE id = $1", &[&id])
+        .await
+        .unwrap()
+        .get(0);
+    // A rewritten original may still have the same size and catalog ID.
+    let mut changed = original.to_vec();
+    changed[0] ^= 1;
+    std::fs::write(&path, changed).unwrap();
+    assert_eq!(
+        catalog().await.unwrap().json::<Value>().await.unwrap(),
+        json!({"have": [id]})
+    );
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), no);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), no);
+    std::fs::write(&path, original).unwrap();
+    c.execute("UPDATE assets SET trashed_at = now() WHERE id = $1", &[&id])
+        .await
+        .unwrap();
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), no);
+    c.execute("UPDATE assets SET trashed_at = NULL WHERE id = $1", &[&id])
+        .await
+        .unwrap();
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), yes);
+}
+
+async fn check_single_client_updates(h: &TestHarness, id: &str) {
+    use serde_json::json;
+    // Hold all but one connection to simulate a busy server.
+    let mut busy = Vec::new();
+    for _ in 1..h.pool.status().max_size {
+        busy.push(h.pool.get().await.unwrap());
+    }
+    let send = |method, route: &str, body: Value| {
+        h.client
+            .request(method, format!("{}/v1/{route}", h.base_url))
+            .bearer_auth(&h.master_token)
+            .json(&body)
+            .send()
+    };
+    let album: Value = send(reqwest::Method::POST, "albums", json!({"title":"Sample"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let album = album["id"].as_i64().unwrap();
+    let route = format!("albums/{album}/assets");
+    let ids = json!({"ids":[id]});
+    send(
+        reqwest::Method::PATCH,
+        &format!("albums/{album}"),
+        json!({"title":"Sample 2"}),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    for method in [
+        reqwest::Method::POST,
+        reqwest::Method::DELETE,
+        reqwest::Method::POST,
+    ] {
+        send(method, &route, ids.clone())
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+
+    // Graph boosts run for both open and filtered text searches.
+    for q in ["sunset", "videos sunset"] {
+        h.client
+            .get(format!("{}/v1/search", h.base_url))
+            .bearer_auth(&h.master_token)
+            .query(&[("q", q)])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    // Reject the catalog write. No change to library state can survive.
+    let c = h.pool.get().await.unwrap();
+    c.batch_execute("ALTER TABLE objects ADD CONSTRAINT block_media_trash CHECK (bucket <> 'media' OR trashed_at IS NULL)").await.unwrap();
+    drop(c);
+    assert_eq!(
+        send(reqwest::Method::POST, "assets/trash", ids.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let c = h.pool.get().await.unwrap();
+    assert!(
+        c.query_one(
+            "SELECT trashed_at IS NULL FROM assets WHERE id = $1",
+            &[&id]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    c.batch_execute("ALTER TABLE objects DROP CONSTRAINT block_media_trash")
+        .await
+        .unwrap();
+    // Removing the final asset from this shared album must end its share,
+    // with no second pool checkout in either layer of the follow-up.
+    c.execute("INSERT INTO shares (id, title, album_id, asset_ids, expires_at) VALUES ('sample', 'Sample 2', $1, ARRAY[$2::text], now() + interval '1 day')", &[&album, &id]).await.unwrap();
+    drop(c);
+    for (action, trashed) in [("trash", true), ("restore", false)] {
+        send(
+            reqwest::Method::POST,
+            &format!("assets/{action}"),
+            ids.clone(),
+        )
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        let c = h.pool.get().await.unwrap();
+        let row = c.query_one(
+            "SELECT a.trashed_at IS NOT NULL, o.trashed_at IS NOT NULL, EXISTS (SELECT 1 FROM shares WHERE id = 'sample')
+             FROM assets a JOIN objects o ON a.id = o.asset_id WHERE a.id = $1 AND o.bucket = 'media'", &[&id]
+        ).await.unwrap();
+        assert_eq!(row.get::<_, bool>(0), trashed);
+        assert_eq!(row.get::<_, bool>(1), trashed);
+        assert!(!row.get::<_, bool>(2));
+    }
+    drop(busy);
 }
