@@ -11,6 +11,12 @@ Authenticate once with `atlas auth login --url http://<atlas-host>:8787 --key-st
 permissions) or pass `ATLAS_URL` + `ATLAS_API_KEY` (`ATLK…:atls_…` or
 `ATLAS_ACCESS_KEY_ID` + `ATLAS_SECRET_ACCESS_KEY` or `ATLAS_TOKEN`).
 
+The API and S3 client uses the system proxy settings by default. For userspace
+Tailscale, set `ATLAS_TAILSCALE_PROXY=http://127.0.0.1:1055` to your own HTTP
+proxy. This applies only to tailnet IP addresses and `.ts.net` hosts. An explicit
+`ATLAS_PROXY` URL takes precedence for all API and S3 requests. Use
+`ATLAS_PROXY=direct` to disable proxying.
+
 | command | what it does |
 |---|---|
 | `atlas auth login \| status \| whoami \| logout` | verify credentials against `/v1/server`, save `0600` `credentials.json`, inspect identity |

@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -69,11 +68,17 @@ impl AtlasClient {
                     .no_proxy()
                     .proxy(Proxy::all(trimmed).context("invalid ATLAS_PROXY URL")?);
             }
-        } else if let Some(ts_proxy) = userspace_tailscale_proxy() {
+        } else if Url::parse(&cfg.url)?
+            .host_str()
+            .is_some_and(is_tailnet_host)
+            && let Some(ts_proxy) = userspace_tailscale_proxy()?
+        {
+            // Installing any custom proxy disables reqwest's system proxy chain,
+            // even when the callback returns None. Only opt in for a tailnet origin.
             builder = builder.proxy(Proxy::custom(move |url| {
                 url.host_str()
                     .filter(|host| is_tailnet_host(host))
-                    .map(|_| ts_proxy)
+                    .map(|_| ts_proxy.clone())
             }));
         }
 
@@ -667,34 +672,29 @@ pub fn is_tailnet_host(raw_host: &str) -> bool {
     false
 }
 
-/// Detects a local userspace Tailscale HTTP proxy (`ATLAS_TAILSCALE_PROXY` or
-/// `127.0.0.1:1055`) once per process so tailnet targets bypass non-tailnet
-/// container egress proxies (`HTTPS_PROXY`) without stalling for 15 seconds.
-fn userspace_tailscale_proxy() -> Option<&'static str> {
-    static TS_PROXY: OnceLock<Option<String>> = OnceLock::new();
-    TS_PROXY
-        .get_or_init(|| {
-            if let Ok(raw) = env::var("ATLAS_TAILSCALE_PROXY") {
-                let trimmed = raw.trim();
-                if matches!(
-                    trimmed.to_ascii_lowercase().as_str(),
-                    "" | "none" | "off" | "0"
-                ) {
-                    return None;
-                }
-                if trimmed.contains("://") {
-                    return Some(trimmed.to_string());
-                }
-                return Some(format!("http://{trimmed}"));
-            }
-            let loopback_proxy = SocketAddr::from(([127, 0, 0, 1], 1055));
-            if TcpStream::connect_timeout(&loopback_proxy, Duration::from_millis(15)).is_ok() {
-                Some("http://127.0.0.1:1055".to_string())
-            } else {
-                None
-            }
-        })
-        .as_deref()
+/// A userspace proxy must be configured explicitly. A listening local port
+/// alone does not establish that the service belongs to the tailnet client.
+fn userspace_tailscale_proxy() -> Result<Option<Url>> {
+    let Ok(raw) = env::var("ATLAS_TAILSCALE_PROXY") else {
+        return Ok(None);
+    };
+    let value = raw.trim();
+    if matches!(
+        value.to_ascii_lowercase().as_str(),
+        "" | "none" | "off" | "0"
+    ) {
+        return Ok(None);
+    }
+    let url = if value.contains("://") {
+        Url::parse(value)
+    } else {
+        Url::parse(&format!("http://{value}"))
+    }
+    .context("invalid ATLAS_TAILSCALE_PROXY URL")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        bail!("ATLAS_TAILSCALE_PROXY requires an HTTP or HTTPS proxy");
+    }
+    Ok(Some(url))
 }
 
 /// Streaming SHA-256 of a local file without loading it into memory.
