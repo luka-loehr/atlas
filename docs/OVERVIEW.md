@@ -86,8 +86,9 @@ is searchable and cross-linked without external cloud APIs:
 - **API & search**: `GET /v1/assets/{id}/transcript` and
   `PUT /v1/assets/{id}/transcript` read and upsert transcripts (validating
   non-empty `model`, non-negative finite `duration_s`, and ordered segment
-  timestamps). `/v1/search` and `/v1/media/search` fuse transcript hits and
-  return matched `transcript_snippets`.
+  timestamps). `/v1/search` returns transcript matches in a `transcript_snippets`
+  map keyed by asset ID. `/v1/media/search` includes `transcript_snippet` on
+  each matching item.
 
 ### Local VLM Scene & Document Intelligence
 
@@ -102,8 +103,9 @@ is searchable and cross-linked without external cloud APIs:
   (`asset_captions_tags_idx`).
 - **API & search**: `GET /v1/assets/{id}/caption` and
   `PUT /v1/assets/{id}/caption` read and upsert captions (normalizing and
-  deduplicating tags and validating object-shaped `entities`). `/v1/search` and
-  `/v1/media/search` fuse caption/tag matches and return `caption_snippets`.
+  deduplicating tags and validating object-shaped `entities`). `/v1/search`
+  returns caption and tag matches in a `caption_snippets` map keyed by asset ID.
+  `/v1/media/search` includes `caption_snippet` on each matching item.
 
 ### Life & Relationship Graph
 
