@@ -114,16 +114,21 @@ key in the keychain (its public half is `SUPublicEDKey` in
 ## takeout-transfer.sh
 
 Polling loop (every 30 s) for multi-part Google Takeout downloads: each
-completed `takeout-*.zip` in `~/Downloads` is rsynced to
-`<server>:~/takeout/photos/`, its remote size is verified, and only then is
-the local copy deleted. Parts still downloading are skipped (`.crdownload`
-marker plus a size-stability check), browser duplicate suffixes like
-`" (1)".zip` are normalized, and a part already on the server with matching
-size is treated as a duplicate. One log line per event, so it pairs well
-with any notification wrapper.
+completed `takeout-*.zip` in `~/Downloads` is copied into a unique staging
+file in the existing directory `<server>:~/takeout/photos/`. The server
+checks its SHA-256 against the local archive before linking it into place.
+Atlas removes the local copy only after a match and an unchanged file
+identity. A failed transfer keeps the local original.
+
+The watcher skips active downloads and strips browser suffixes like
+` (1).zip` when choosing the remote name. An existing remote file counts as
+a duplicate only when its SHA-256 matches. A collision preserves both files
+and prints both paths. Rename the local ZIP or restart the watcher after
+resolving the conflict. Other downloads continue normally.
 
 ```bash
 ./takeout-transfer.sh          # runs until interrupted
+./takeout-transfer.sh --once   # process one batch, exit nonzero on any failure
 ```
 
 | Variable | Default | Purpose |
@@ -132,6 +137,7 @@ with any notification wrapper.
 | `REMOTE_DIR` | `takeout/photos` | destination directory on the server, relative to the remote `$HOME` |
 | `TAKEOUT_GLOB` | `takeout-*.zip` | which files to pick up — narrow it to one export's timestamp (e.g. `takeout-20260101T000000Z-*.zip`) to leave other Takeout downloads alone |
 
-Notes: the local size check uses BSD `stat -f%z` (macOS); the remote check
-uses GNU `stat -c%s` (Linux). Verification is size-only, not a checksum.
+Requires BSD `stat` and `shasum` on macOS, GNU `mktemp`, `sha256sum` and
+`ln` on Linux, and rsync on both. To run the offline regression tests,
+use `python3 tests/test_takeout_transfer.py` from this directory.
 
