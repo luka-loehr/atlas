@@ -112,61 +112,13 @@ pub(super) struct SearchQuery {
     q: String,
 }
 
-const SNIPPET_BYTES: usize = 256 * 1024;
 // Postgres left() counts characters. One extra character preserves the
 // trailing ellipsis even in the all-ASCII case.
-pub(crate) const SNIPPET_CHARS: usize = SNIPPET_BYTES + 1;
+pub(crate) const SNIPPET_CHARS: usize = util::SNIPPET_BYTES + 1;
 
-/// Fast, allocation-bounded UTF-8 context snippet (~60 chars each side of first case-insensitive match)
-/// without materializing `Vec<char>` over multi-megabyte PDF text columns.
+/// Context around a literal match in extracted document text.
 pub fn fast_snippet(text: &str, term: &str) -> String {
-    let term = term.trim();
-    if term.is_empty() || text.is_empty() {
-        return String::new();
-    }
-    // Scan at most the first 256 KB of extracted text so huge PDFs stay sub-millisecond
-    let capped = if text.len() > SNIPPET_BYTES {
-        let mut end = SNIPPET_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        &text[..end]
-    } else {
-        text
-    };
-    let lower_haystack = capped.to_lowercase();
-    let lower_needle = term.to_lowercase();
-    let Some(byte_pos) = lower_haystack.find(&lower_needle) else {
-        return String::new();
-    };
-    // A lowercased character can expand into two, e.g. İ. Count source
-    // characters before the match so a long expanded prefix does not push
-    // the hit out of the excerpt.
-    let char_before = if capped.is_ascii() {
-        byte_pos
-    } else {
-        let mut offset = 0;
-        capped
-            .chars()
-            .take_while(|ch| {
-                offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-                offset <= byte_pos
-            })
-            .count()
-    };
-    let needle_chars = lower_needle.chars().count();
-    let start_char = char_before.saturating_sub(60);
-    let take_chars = (char_before - start_char) + needle_chars + 60;
-
-    let mut iter = capped.chars().skip(start_char);
-    let raw_slice: String = iter.by_ref().take(take_chars).collect();
-    let has_more = iter.next().is_some() || capped.len() < text.len();
-    format!(
-        "{}{}{}",
-        if start_char > 0 { "…" } else { "" },
-        raw_slice.split_whitespace().collect::<Vec<_>>().join(" "),
-        if has_more { "…" } else { "" },
-    )
+    util::context_snippet(text, term, None).unwrap_or_default()
 }
 
 /// Folders and files by name first, then files whose extracted text matches,
@@ -232,7 +184,7 @@ mod tests {
     fn snippet_offsets_use_source_characters() {
         let text = format!("{} Match!", "İ".repeat(90));
         assert!(fast_snippet(&text, "match").ends_with("Match!"));
-        let capped = format!("{}😀", "a".repeat(SNIPPET_BYTES - 1));
+        let capped = format!("{}😀", "a".repeat(util::SNIPPET_BYTES - 1));
         assert!(fast_snippet(&capped, "a").ends_with('…'));
         assert!(fast_snippet(&capped, "😀").is_empty());
     }
