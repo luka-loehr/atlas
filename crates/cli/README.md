@@ -22,6 +22,7 @@ proxy. This applies only to tailnet IP addresses and `.ts.net` hosts. An explici
 | `atlas auth login \| status \| whoami \| logout` | verify credentials against `/v1/server`, save `0600` `credentials.json`, inspect identity |
 | `atlas buckets ls \| create <name> \| info <name> \| rm <name>` | manage `media`, `files`, and custom buckets (quotas, object counts, sizes) |
 | `atlas files ls [bucket[/prefix]] [-r]` (alias `atlas s3`) | list buckets or objects with S3 prefix/delimiter folding |
+| `atlas files du <bucket[/dir]> [--depth N] [--top N] [--json]` | summarize logical object sizes by directory and show the largest objects |
 | `atlas files put <local> <bucket/key>` | streaming upload with SigV4 (automatic 16 MiB S3 Multipart Upload above `--multipart-mb`, default 64 MiB) |
 | `atlas files get <bucket/key> [out \| -] [--range A-B]` | atomic streaming download or Range slice to file or stdout |
 | `atlas files cp <src> <dst> [-r]` | local↔remote or zero-reupload server-side `CopyObject` |
@@ -31,6 +32,33 @@ proxy. This applies only to tailnet IP addresses and `.ts.net` hosts. An explici
 | `atlas keys ls \| create <name> \| revoke <id> \| rm <id>` | mint scoped API/S3 keys (`--scopes`, `--buckets`, `--rps`, `--expires-days`) and revoke instantly |
 | `atlas accounts ls \| create <name> \| info <id> \| rm <id>` | manage `service`, `member`, and `admin` accounts and storage quotas |
 | `atlas openapi [--out FILE]` | fetch the live OpenAPI 3.1 specification (`GET /openapi.json`) |
+
+### Inventory and storage usage
+
+```sh
+atlas files ls files/projects/ -r --all --json
+atlas files ls files/projects/ -r --limit 200 --json
+atlas files du files/projects --depth 2 --top 10 --json
+```
+
+A recursive listing matches the literal key prefix. End the prefix with
+`/` to list only that directory. Use `-r --all` for one complete result, or
+page through large inventories with `-r --limit N` (1–1000). When
+`is_truncated` is true, pass the previous `next_cursor` verbatim with
+`--cursor "$cursor"` and the same prefix. A listing can change between
+requests if another client writes to the bucket.
+
+`du` always scans the whole directory a page at a time. JSON includes
+`total`, `groups` and `largest`. Totals and groups contain object counts,
+logical bytes and the latest modification time. Each object counts toward
+one group, using up to `--depth` directory names below the target (default
+1, maximum 32). Objects directly in the target use the target prefix.
+Use `--depth 0` for totals only and `--top N` for up to 1000 largest keys.
+
+`du`, `sync`, `cp -r` and `rm -r` treat a remote prefix as a directory even
+without a final slash. For example, `files/projects` selects keys under
+`projects/` and leaves `projects-old/` and the object `projects` alone.
+Use `rm` without `-r` to remove one object.
 
 ---
 

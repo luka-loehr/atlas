@@ -50,7 +50,7 @@ pub fn argv_with_name(name: &str, args: &[String]) -> Vec<String> {
     full
 }
 
-fn print_json(value: &serde_json::Value, compact: bool) -> Result<()> {
+fn print_json(value: &impl serde::Serialize, compact: bool) -> Result<()> {
     let text = if compact {
         serde_json::to_string(value)?
     } else {

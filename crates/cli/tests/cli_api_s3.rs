@@ -62,6 +62,9 @@ struct MockDb {
     keys: BTreeMap<String, ApiKeyInfo>,
     accounts: BTreeMap<String, AccountInfo>,
     disable_online_presign: bool,
+    page_size: Option<usize>,
+    omit_cursor: bool,
+    repeat_cursor: bool,
 }
 
 impl MockDb {
@@ -307,9 +310,15 @@ async fn h_objects_ls(
     let db = st.inner.lock().unwrap();
     let mut objects = Vec::new();
     let mut common_prefixes = Vec::new();
+    let cursor = params.get("cursor");
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1000)
+        .min(db.page_size.unwrap_or(1000));
 
     for ((b, k), obj) in &db.objects {
-        if b != &name {
+        if b != &name || cursor.is_some_and(|c| k <= c) {
             continue;
         }
         if !prefix.is_empty() && !k.starts_with(&prefix) {
@@ -346,14 +355,23 @@ async fn h_objects_ls(
         });
     }
 
+    let is_truncated = objects.len() > limit;
+    objects.truncate(limit);
+    let next_cursor = if db.omit_cursor || !is_truncated {
+        None
+    } else if db.repeat_cursor && cursor.is_some() {
+        cursor.cloned()
+    } else {
+        objects.last().map(|o| o.key.clone())
+    };
     axum::Json(ListObjectsResponse {
         bucket: name,
         prefix,
         delimiter,
         common_prefixes,
         objects,
-        is_truncated: false,
-        next_cursor: None,
+        is_truncated,
+        next_cursor,
     })
     .into_response()
 }
@@ -1030,6 +1048,11 @@ fn run_atlas(args: &[&str], env_vars: &[(&str, &str)], stdin_data: Option<&str>)
         .env_remove("ATLAS_SECRET_ACCESS_KEY")
         .env_remove("ATLAS_TOKEN")
         .env_remove("ATLAS_CREDENTIALS_FILE")
+        .env("ATLAS_PROXY", "direct")
+        .env(
+            "ATLAS_CREDENTIALS_FILE",
+            "/nonexistent/atlas-test-credentials.json",
+        )
         .env_remove("HTTP_PROXY")
         .env_remove("HTTPS_PROXY")
         .env_remove("http_proxy")
@@ -1672,4 +1695,109 @@ async fn tailnet_proxy_keeps_other_origins_on_their_normal_route() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("ATLAS_TAILSCALE_PROXY"));
+}
+
+fn seed_files(st: &MockState, objects: &[(&str, &[u8])]) {
+    for &(key, data) in objects {
+        let _ = store_object(
+            st,
+            "files".to_owned(),
+            key.to_owned(),
+            &HeaderMap::new(),
+            data.to_vec(),
+        );
+    }
+}
+
+fn atlas_json(args: &[&str], env: &[(&str, &str)]) -> Value {
+    let output = run_atlas(args, env, None);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_paginated_inventory_and_usage_cover_exact_directory() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    st.inner.lock().unwrap().page_size = Some(2);
+    seed_files(
+        &st,
+        &[
+            ("out/1 + & 夏", b"a"),
+            ("out/a/2", b"bbb"),
+            ("out/a/sub/3", b"ccc"),
+            ("out/b/4", b"dd"),
+            ("out/b/5", b""),
+            ("out-old/keep", b"unrelated"),
+            ("out", b"keep"),
+        ],
+    );
+    let first = atlas_json(
+        &["files", "ls", "files/out/", "-r", "--limit", "1", "--json"],
+        &env,
+    );
+    assert_eq!(first["next_cursor"], "out/1 + & 夏");
+    let rest = atlas_json(
+        &[
+            "files",
+            "ls",
+            "files/out/",
+            "-r",
+            "--all",
+            "--cursor",
+            first["next_cursor"].as_str().unwrap(),
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(rest["objects"].as_array().unwrap().len(), 4);
+    assert_eq!(rest["objects"][0]["key"], "out/a/2");
+    assert_eq!(rest["is_truncated"], false);
+    assert_eq!(rest["next_cursor"], Value::Null);
+    let report = atlas_json(&["s3", "du", "files/out", "--top", "2", "--json"], &env);
+    assert_eq!(report["total"]["objects"], 5);
+    assert_eq!(report["total"]["bytes"], 9);
+    assert_eq!(report["groups"][0]["prefix"], "out/a/");
+    assert_eq!(report["groups"][0]["bytes"], 6);
+    assert_eq!(report["groups"][1]["bytes"], 2);
+    assert_eq!(report["groups"][2]["bytes"], 1);
+    assert_eq!(report["largest"][0]["key"], "out/a/2");
+    assert_eq!(report["largest"][1]["key"], "out/a/sub/3");
+    assert_eq!(report["largest"][0]["bytes"], 3);
+    let empty = atlas_json(
+        &["files", "du", "files/missing", "--depth", "0", "--json"],
+        &env,
+    );
+    assert_eq!(empty["total"], json!({"objects":0,"bytes":0,"latest":null}));
+    assert_eq!(empty["groups"], json!([]));
+    let out = run_atlas(&["files", "rm", "files/out", "-r"], &env, None);
+    assert!(out.status.success());
+    let db = st.inner.lock().unwrap();
+    assert_eq!(db.objects.len(), 2);
+    for key in ["out", "out-old/keep"] {
+        assert!(db.objects.contains_key(&("files".into(), key.into())));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_incomplete_listing_aborts_before_recursive_deletes() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    seed_files(&st, &[("out/a", b"a"), ("out/b", b"b"), ("out/c", b"c")]);
+    for omit in [true, false] {
+        {
+            let mut db = st.inner.lock().unwrap();
+            db.page_size = Some(1);
+            db.omit_cursor = omit;
+            db.repeat_cursor = !omit;
+        }
+        let out = run_atlas(&["files", "rm", "files/out", "-r"], &env, None);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete listing"));
+        assert_eq!(st.inner.lock().unwrap().objects.len(), 3);
+    }
 }
