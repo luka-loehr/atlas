@@ -30,7 +30,7 @@ extension BackupService {
         return await withTaskGroup(of: (String, String)?.self) { group in
             var it = assets.makeIterator()
             func next() {
-                guard let a = it.next() else { return }
+                guard !Task.isCancelled, let a = it.next() else { return }
                 group.addTask {
                     guard let r = primaryResource(a), let h = try? await sha256Hex(of: r) else { return nil }
                     return (a.localIdentifier, h)

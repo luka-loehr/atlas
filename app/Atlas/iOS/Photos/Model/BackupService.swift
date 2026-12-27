@@ -4,6 +4,49 @@ import Photos
 import UIKit
 import os
 
+/// Keep the persisted JSON shape. A content hash is evidence for one
+/// version of a local asset only, never for a later edit.
+struct BackupIndex: Codable {
+    struct Entry: Codable { var h: String; var m: Double }
+    struct Item: Sendable {
+        let id: String
+        let modified: Double
+        let created: Date?
+    }
+
+    var hashes: [String: Entry] = [:]
+    var onServer: Set<String> = []
+    var marker: Date?
+
+    /// Drop obsolete hashes before starting reads that may fail or be cancelled.
+    mutating func begin(_ items: [Item]) -> [Item] {
+        var retained: [String: Entry] = [:]
+        retained.reserveCapacity(items.count)
+        var pending: [Item] = []
+        for item in items {
+            if let entry = hashes[item.id], entry.m == item.modified {
+                retained[item.id] = entry
+            } else {
+                pending.append(item)
+            }
+        }
+        hashes = retained
+        return pending
+    }
+
+    func complete(_ count: Int) -> Bool {
+        !Task.isCancelled && hashes.count == count
+    }
+
+    /// Recheck the version after the server round trip, before asking iOS
+    /// to delete anything. A missing date cannot identify a version.
+    func confirmed(_ id: String, modified: Date?, hashesOnServer: Set<String>) -> Bool {
+        guard let entry = hashes[id], let modified,
+              entry.m == modified.timeIntervalSince1970 else { return false }
+        return hashesOnServer.contains(entry.h)
+    }
+}
+
 /// Backs up the iPhone's photo library to atlas, always, without a button.
 ///
 /// It runs on launch and on every return to the foreground, whenever the
@@ -43,7 +86,7 @@ final class BackupService: NSObject {
     /// The Fotos timeline, for photos just taken (shown at once).
     @ObservationIgnored weak var library: Library?
     @ObservationIgnored private var host = ""
-    @ObservationIgnored private var state = Persisted()
+    @ObservationIgnored private var state = BackupIndex()
     @ObservationIgnored private var stateLoaded = false
     /// Hash → local id of contents still to upload, newest first.
     @ObservationIgnored private var queue: [(hash: String, localID: String)] = []
@@ -109,22 +152,12 @@ final class BackupService: NSObject {
 
     // MARK: Persisted state
 
-    private struct Persisted: Codable {
-        struct Entry: Codable { var h: String; var m: Double }
-        /// local id → content hash, and the modification time it was taken at
-        var hashes: [String: Entry] = [:]
-        /// hashes atlas is known to have
-        var onServer: Set<String> = []
-        /// photos created after this are shown in the grid before they upload
-        var marker: Date?
-    }
-
     private func loadState() async {
         guard !stateLoaded else { return }
         stateLoaded = true
-        let loaded: Persisted? = await Task.detached(priority: .utility) {
+        let loaded: BackupIndex? = await Task.detached(priority: .utility) {
             guard let data = try? Data(contentsOf: Self.stateFile) else { return nil }
-            return try? JSONDecoder().decode(Persisted.self, from: data)
+            return try? JSONDecoder().decode(BackupIndex.self, from: data)
         }.value
         if let loaded { state = loaded }
     }
@@ -293,6 +326,10 @@ final class BackupService: NSObject {
     }
 
     private func pass() async {
+        scanned = false
+        defer {
+            if Task.isCancelled { scanned = false; phase = .idle }
+        }
         guard isAuthorized else { phase = .noAccess; return }
         await loadState()
         await recoverTasks()
@@ -303,23 +340,21 @@ final class BackupService: NSObject {
 
         // 1) the library, off the main thread: local id, modification time, created
         let items = await Task.detached(priority: .utility) { Self.listLibrary() }.value
-        let present = Set(items.map(\.id))
-        state.hashes = state.hashes.filter { present.contains($0.key) }
+        guard !Task.isCancelled, host == client.host else { return }
 
         // 2) photos just taken: into the grid at once, under their future id
         await showNew(items, client: client)
 
         // 3) hash what is new or was edited
-        let toHash = items.filter { item in
-            guard let e = state.hashes[item.id] else { return true }
-            return e.m != item.modified
-        }
+        guard !Task.isCancelled, host == client.host else { return }
+        let toHash = state.begin(items)
         if !toHash.isEmpty { log.info("hashing \(toHash.count) of \(items.count)") }
         var done = 0
         for chunk in toHash.chunked(100) {
             if Task.isCancelled { return }
             phase = .scanning(done: done, total: toHash.count)
             let results = await Self.hashAll(chunk.map(\.id), limit: 6)
+            guard !Task.isCancelled, host == client.host else { return }
             let modified = Dictionary(chunk.map { ($0.id, $0.modified) }, uniquingKeysWith: { a, _ in a })
             for (id, hash) in results {
                 if let m = modified[id] { state.hashes[id] = .init(h: hash, m: m) }
@@ -354,32 +389,33 @@ final class BackupService: NSObject {
             guard let h = state.hashes[item.id]?.h, !state.onServer.contains(h), seen.insert(h).inserted else { continue }
             next.append((h, item.id))
         }
+        guard !Task.isCancelled, host == client.host else { return }
         queue = next
-        scanned = true
+        scanned = state.complete(items.count)
         updatePending()
-        phase = .idle
+        if scanned {
+            phase = .idle
+        } else {
+            let unreadable = items.count - state.hashes.count
+            phase = .failed("Couldn’t read \(unreadable) " + (unreadable == 1 ? "original" : "originals"))
+            retrySoon()
+        }
         await fill()
     }
 
-    private struct Item: Sendable {
-        let id: String
-        let modified: Double
-        let created: Date?
-    }
-
-    nonisolated private static func listLibrary() -> [Item] {
+    nonisolated private static func listLibrary() -> [BackupIndex.Item] {
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         opts.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
                                      PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
         opts.includeAssetSourceTypes = [.typeUserLibrary]
         let result = PHAsset.fetchAssets(with: opts)
-        var out: [Item] = []
+        var out: [BackupIndex.Item] = []
         out.reserveCapacity(result.count)
         result.enumerateObjects { a, _, _ in
-            out.append(Item(id: a.localIdentifier,
-                            modified: (a.modificationDate ?? a.creationDate ?? .distantPast).timeIntervalSince1970,
-                            created: a.creationDate))
+            out.append(BackupIndex.Item(id: a.localIdentifier,
+                                        modified: (a.modificationDate ?? a.creationDate ?? .distantPast).timeIntervalSince1970,
+                                        created: a.creationDate))
         }
         return out
     }
@@ -395,7 +431,7 @@ final class BackupService: NSObject {
 
     /// Photos taken since the last look show up in the grid right away, with
     /// a local thumbnail, while their upload is still on its way.
-    private func showNew(_ items: [Item], client: PhotoClient) async {
+    private func showNew(_ items: [BackupIndex.Item], client: PhotoClient) async {
         guard let marker = state.marker else {
             state.marker = Date()   // first run: only photos taken from now on
             return
@@ -403,6 +439,7 @@ final class BackupService: NSObject {
         let fresh = items.filter { ($0.created ?? .distantPast) > marker }
         guard !fresh.isEmpty else { return }
         for item in fresh.prefix(30) {
+            guard !Task.isCancelled, host == client.host else { return }
             guard let asset = Self.fetchAssets([item.id]).first,
                   let resource = Self.primaryResource(asset),
                   let hash = try? await hashNew(resource) else { continue }
@@ -586,7 +623,7 @@ final class BackupService: NSObject {
             defer { cleaning = false }
             kick()
             await passTask?.value
-            guard scanned else { return }
+            guard scanned, phase == .idle, !Task.isCancelled else { return }
             let client = PhotoClient(host: host)
             var byHash: [String: [String]] = [:]
             for (id, e) in state.hashes where state.onServer.contains(e.h) { byHash[e.h, default: []].append(id) }
@@ -599,9 +636,12 @@ final class BackupService: NSObject {
                 log.error("cleanup: atlas unreachable")
                 return
             }
+            guard scanned, phase == .idle, !Task.isCancelled, host == client.host else { return }
             let ids = byHash.filter { confirmed.contains($0.key) }.flatMap(\.value)
             let assets = Self.fetchAssets(ids).filter { asset in
                 asset.canPerform(.delete)
+                    && state.confirmed(asset.localIdentifier, modified: asset.modificationDate ?? asset.creationDate,
+                                       hashesOnServer: confirmed)
                     && (cutoff == nil || (asset.creationDate ?? .distantFuture) < cutoff!)
             }
             guard assets.count >= minimum else { return }
