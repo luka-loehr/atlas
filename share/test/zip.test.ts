@@ -180,6 +180,17 @@ describe("zip", () => {
   }
 
   for (const force64 of [false, true]) {
+    it(`streams mixed CRC entries through the final empty file${force64 ? " (ZIP64 records)" : ""}`, async () => {
+      const inputs = files.map((f, i) => i % 2 ? { ...f.input, crc: zlibCrc32(f.data) } : f.input);
+      const plan = planZip(inputs, force64);
+      const zip = await collect(zipStream(plan, async (i) => streamOf(files[i]!.data)));
+      expect(zip.length).toBe(plan.size);
+      const p = parseTrailer(zip, 0);
+      expect(p.entries.map((e) => e.flags)).toEqual([0x0808, 0x0800, 0x0808, 0x0800]);
+      expect(p.entries.map((e) => e.crc)).toEqual(files.map((f) => zlibCrc32(f.data)));
+      if (hasUnzip) expect(unzip(zip, "-t")).toContain("No errors detected");
+    });
+
     it(`pipes bodies through when every CRC is known${force64 ? " (ZIP64 records)" : ""}`, async () => {
       const plan = planZip(files.map((f) => ({ ...f.input, crc: zlibCrc32(f.data) })), force64);
       const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
