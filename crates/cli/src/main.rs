@@ -3,7 +3,7 @@
 //! API & S3 CLIENT (works on any Linux/Mac host without SSH):
 //!   atlas auth         login, status, whoami, logout (~/.config/atlas/credentials.json)
 //!   atlas buckets      ls, create, info, rm
-//!   atlas files | s3   ls, put, get, cp, sync, rm, stat, search, presign
+//!   atlas files | s3   ls, du, put, get, cp, sync, rm, stat, search, presign
 //!   atlas photos       search, similar, upload, get, people, albums, stats
 //!   atlas keys         ls, create, revoke, rm
 //!   atlas accounts     ls, create, info, rm
@@ -111,7 +111,7 @@ fn help() {
          API & S3 CLIENT {DIM}(run `<cmd> --help` for full options; env: ATLAS_URL, ATLAS_API_KEY, ATLAS_TOKEN){RESET}\n  \
          atlas auth       login | status | whoami | logout\n  \
          atlas buckets    ls | create <name> | info <name> | rm <name>\n  \
-         atlas files      ls | put | get | cp | sync | rm | stat | search | presign  {DIM}(alias: s3){RESET}\n  \
+         atlas files      ls | du | put | get | cp | sync | rm | stat | search | presign  {DIM}(alias: s3){RESET}\n  \
          atlas photos     search | similar | upload | get | people | albums | stats\n  \
          atlas keys       ls | create <name> | revoke <id> | rm <id>\n  \
          atlas accounts   ls | create <name> | info <id> | rm <id>\n  \

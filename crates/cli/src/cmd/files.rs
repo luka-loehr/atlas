@@ -1,9 +1,10 @@
 //! `atlas files` (alias `atlas s3`) — streaming S3 & object storage operations.
 
 mod inventory;
+mod sync;
 
 use inventory::{cmd_du, cmd_ls, list_directory};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -15,10 +16,9 @@ use atlas_common::s3::presign_url;
 use atlas_common::validate::{is_valid_bucket_name, normalize_object_key, uri_encode};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::Value;
 
-use crate::client::{AtlasClient, DEFAULT_MULTIPART_THRESHOLD_MB, hash_file_sha256};
+use crate::client::{AtlasClient, DEFAULT_MULTIPART_THRESHOLD_MB};
 use crate::cmd::{argv_with_name, run_async};
 use crate::sanitize::{format_bytes, format_i64_bytes, sanitize_for_tty};
 use crate::{DIM, GREEN, RESET};
@@ -109,21 +109,7 @@ enum FilesCmd {
         recursive: bool,
     },
     /// Synchronize a local directory and a remote bucket/prefix by size & SHA-256
-    Sync {
-        /// Source (local dir or remote bucket/prefix)
-        src: String,
-        /// Destination (remote bucket/prefix or local dir)
-        dst: String,
-        /// Delete destination files that do not exist at the source
-        #[arg(long)]
-        delete: bool,
-        /// Print planned operations without transferring or deleting anything
-        #[arg(long = "dry-run")]
-        dry_run: bool,
-        /// Concurrent file checks and transfers (1..=32)
-        #[arg(short = 'j', long, default_value_t = 8)]
-        jobs: usize,
-    },
+    Sync(sync::Args),
     /// Remove an object or prefix (-r)
     Rm {
         /// Remote object or prefix: <bucket>/<key> or s3://<bucket>/<key>
@@ -282,13 +268,7 @@ async fn exec(cmd: FilesCmd) -> Result<()> {
             dst,
             recursive,
         } => cmd_cp(&client, &src, &dst, recursive).await,
-        FilesCmd::Sync {
-            src,
-            dst,
-            delete,
-            dry_run,
-            jobs,
-        } => cmd_sync(&client, &src, &dst, delete, dry_run, jobs).await,
+        FilesCmd::Sync(args) => sync::run(&client, args).await,
         FilesCmd::Rm { target, recursive } => cmd_rm(&client, &target, recursive).await,
         FilesCmd::Stat { target, json } => cmd_stat(&client, &target, json).await,
         FilesCmd::Search {
@@ -532,7 +512,7 @@ async fn cmd_cp(client: &AtlasClient, src: &str, dst: &str, recursive: bool) -> 
                         continue;
                     }
                     let out = safe_join_local(local_dst, rel)?;
-                    let bytes = client.get_object(&s.bucket, &obj.key, &out, None).await?;
+                    let bytes = client.get_listed_object(&obj, &out).await?;
                     println!(
                         "{GREEN}downloaded{RESET} s3://{}/{} -> {} ({})",
                         sanitize_for_tty(&s.bucket),
@@ -563,246 +543,6 @@ async fn cmd_cp(client: &AtlasClient, src: &str, dst: &str, recursive: bool) -> 
                 "at least one of <src> or <dst> must be a remote Atlas path (e.g. s3://bucket/key)"
             );
         }
-    }
-    Ok(())
-}
-
-/// Stop admitting work at the first error. Dropping an in-flight transfer
-/// would skip its temporary file cleanup or multipart abort.
-async fn sync_transfers<F>(
-    mut queued: impl Iterator<Item = F>,
-    concurrency: usize,
-) -> Result<(usize, usize)>
-where
-    F: Future<Output = Result<bool>>,
-{
-    let mut active: FuturesUnordered<_> = queued.by_ref().take(concurrency).collect();
-    let (mut changed, mut skipped) = (0, 0);
-    while let Some(outcome) = active.next().await {
-        match outcome {
-            Ok(true) => changed += 1,
-            Ok(false) => skipped += 1,
-            Err(first) => {
-                while active.next().await.is_some() {}
-                return Err(first);
-            }
-        }
-        if let Some(next) = queued.next() {
-            active.push(next);
-        }
-    }
-    Ok((changed, skipped))
-}
-
-async fn cmd_sync(
-    client: &AtlasClient,
-    src: &str,
-    dst: &str,
-    delete: bool,
-    dry_run: bool,
-    jobs: usize,
-) -> Result<()> {
-    let src_remote = is_remote_arg(src);
-    let dst_remote = is_remote_arg(dst);
-    let threshold = DEFAULT_MULTIPART_THRESHOLD_MB * 1024 * 1024;
-    let concurrency = jobs.clamp(1, 32);
-
-    match (src_remote, dst_remote) {
-        // Local directory -> Remote bucket/prefix
-        (false, true) => {
-            let local_root = Path::new(src);
-            if !local_root.is_dir() {
-                bail!(
-                    "sync source must be a local directory: {}",
-                    local_root.display()
-                );
-            }
-            let remote = RemotePath::parse(dst)?;
-            let remote_objs = list_directory(client, &remote.bucket, &remote.key).await?;
-            let prefix = normalize_prefix_dir(&remote.key);
-
-            let mut remote_by_rel: HashMap<String, ObjectInfo> = HashMap::new();
-            for obj in remote_objs {
-                let rel = obj.key[prefix.len()..].to_string();
-                remote_by_rel.insert(rel, obj);
-            }
-
-            let local_files = collect_local_files(local_root)?;
-            let mut seen_rel = std::collections::HashSet::with_capacity(local_files.len());
-            for (rel, _) in &local_files {
-                seen_rel.insert(rel.clone());
-            }
-
-            let remote_ref = &remote;
-            let remote_by_rel_ref = &remote_by_rel;
-            let empty_meta = BTreeMap::new();
-            let empty_meta_ref = &empty_meta;
-
-            let (uploaded, skipped) = sync_transfers(
-                local_files.into_iter().map(|(rel, full_path)| async move {
-                    let local_size = tokio::fs::metadata(&full_path)
-                        .await
-                        .with_context(|| format!("cannot stat {}", full_path.display()))?
-                        .len();
-                    let needs_upload = match remote_by_rel_ref.get(&rel) {
-                        None => true,
-                        Some(obj) if obj.size as u64 != local_size => true,
-                        Some(obj) if obj.sha256.is_empty() => false,
-                        Some(obj) => {
-                            let (local_sha, _) = hash_file_sha256(&full_path).await?;
-                            !obj.sha256.eq_ignore_ascii_case(&local_sha)
-                        }
-                    };
-                    if !needs_upload {
-                        return Ok::<bool, anyhow::Error>(false);
-                    }
-                    let dst_key = join_remote_prefix(&remote_ref.key, &rel);
-                    if dry_run {
-                        println!(
-                            "[dry-run] upload {} -> s3://{}/{}",
-                            full_path.display(),
-                            sanitize_for_tty(&remote_ref.bucket),
-                            sanitize_for_tty(&dst_key)
-                        );
-                    } else {
-                        client
-                            .put_file(
-                                &remote_ref.bucket,
-                                &dst_key,
-                                &full_path,
-                                None,
-                                empty_meta_ref,
-                                threshold,
-                            )
-                            .await?;
-                        println!(
-                            "{GREEN}upload{RESET} {} -> s3://{}/{}",
-                            full_path.display(),
-                            sanitize_for_tty(&remote_ref.bucket),
-                            sanitize_for_tty(&dst_key)
-                        );
-                    }
-                    Ok(true)
-                }),
-                concurrency,
-            )
-            .await?;
-
-            let mut deleted = 0usize;
-            if delete {
-                let mut to_delete: Vec<String> = remote_by_rel
-                    .into_iter()
-                    .filter(|(rel, _)| !seen_rel.contains(rel))
-                    .map(|(_, obj)| obj.key)
-                    .collect();
-                to_delete.sort();
-                if dry_run {
-                    for k in &to_delete {
-                        println!(
-                            "[dry-run] delete s3://{}/{}",
-                            sanitize_for_tty(&remote.bucket),
-                            sanitize_for_tty(k)
-                        );
-                    }
-                    deleted = to_delete.len();
-                } else if !to_delete.is_empty() {
-                    deleted = batch_delete_keys(client, &remote.bucket, &to_delete).await?;
-                    for k in &to_delete {
-                        println!(
-                            "delete s3://{}/{}",
-                            sanitize_for_tty(&remote.bucket),
-                            sanitize_for_tty(k)
-                        );
-                    }
-                }
-            }
-            println!("sync complete: {uploaded} uploaded, {skipped} unchanged, {deleted} deleted");
-        }
-        // Remote bucket/prefix -> Local directory
-        (true, false) => {
-            let remote = RemotePath::parse(src)?;
-            let local_root = Path::new(dst);
-            if !dry_run {
-                tokio::fs::create_dir_all(local_root).await?;
-            }
-            let remote_objs = list_directory(client, &remote.bucket, &remote.key).await?;
-            let prefix = normalize_prefix_dir(&remote.key);
-
-            let mut seen_rel = std::collections::HashSet::new();
-            let mut tasks = Vec::with_capacity(remote_objs.len());
-            for obj in remote_objs {
-                let rel = obj.key[prefix.len()..].to_string();
-                if rel.is_empty() || rel.ends_with('/') {
-                    continue;
-                }
-                seen_rel.insert(rel.clone());
-                let out_path = safe_join_local(local_root, &rel)?;
-                tasks.push((obj, out_path));
-            }
-
-            let remote_ref = &remote;
-            let (downloaded, skipped) = sync_transfers(
-                tasks.into_iter().map(|(obj, out_path)| async move {
-                    let needs_download = match tokio::fs::metadata(&out_path).await {
-                        Ok(meta) if meta.is_file() => {
-                            if obj.size as u64 != meta.len() {
-                                true
-                            } else if obj.sha256.is_empty() {
-                                false
-                            } else {
-                                let (local_sha, _) = hash_file_sha256(&out_path).await?;
-                                !obj.sha256.eq_ignore_ascii_case(&local_sha)
-                            }
-                        }
-                        _ => true,
-                    };
-
-                    if !needs_download {
-                        return Ok::<bool, anyhow::Error>(false);
-                    }
-                    if dry_run {
-                        println!(
-                            "[dry-run] download s3://{}/{} -> {}",
-                            sanitize_for_tty(&remote_ref.bucket),
-                            sanitize_for_tty(&obj.key),
-                            out_path.display()
-                        );
-                    } else {
-                        client
-                            .get_object(&remote_ref.bucket, &obj.key, &out_path, None)
-                            .await?;
-                        println!(
-                            "{GREEN}download{RESET} s3://{}/{} -> {}",
-                            sanitize_for_tty(&remote_ref.bucket),
-                            sanitize_for_tty(&obj.key),
-                            out_path.display()
-                        );
-                    }
-                    Ok(true)
-                }),
-                concurrency,
-            )
-            .await?;
-
-            let mut deleted = 0usize;
-            if delete && local_root.is_dir() {
-                for (rel, full_path) in collect_local_files(local_root)? {
-                    if !seen_rel.contains(&rel) {
-                        if dry_run {
-                            println!("[dry-run] delete {}", full_path.display());
-                        } else {
-                            tokio::fs::remove_file(&full_path).await?;
-                            println!("delete {}", full_path.display());
-                        }
-                        deleted += 1;
-                    }
-                }
-            }
-            println!(
-                "sync complete: {downloaded} downloaded, {skipped} unchanged, {deleted} deleted"
-            );
-        }
-        _ => bail!("sync requires one local directory and one remote bucket/prefix"),
     }
     Ok(())
 }
@@ -1064,10 +804,13 @@ fn walk_dir(root: &Path, current: &Path, out: &mut Vec<(String, PathBuf)>) -> Re
             walk_dir(root, &path, out)?;
         } else if meta.is_file() {
             let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+                .strip_prefix(root)?
+                .to_str()
+                .with_context(|| format!("non-UTF-8 filename: {}", path.display()))?
+                .to_owned();
+            if normalize_object_key(&rel).as_deref() != Some(&rel) {
+                bail!("invalid Atlas file path: {}", path.display());
+            }
             out.push((rel, path));
         }
     }
@@ -1077,39 +820,6 @@ fn walk_dir(root: &Path, current: &Path, out: &mut Vec<(String, PathBuf)>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn sync_drains_active_transfers_without_admitting_more_after_an_error() {
-        let finish = tokio::sync::Notify::new();
-        let drained = std::cell::Cell::new(false);
-        let transfers = (0..3).map(|i| {
-            let finish = &finish;
-            let drained = &drained;
-            async move {
-                match i {
-                    0 => {
-                        finish.notified().await;
-                        drained.set(true);
-                        bail!("second failure")
-                    }
-                    1 => {
-                        finish.notify_one();
-                        bail!("first failure")
-                    }
-                    _ => panic!("a new transfer was started after the first error"),
-                }
-            }
-        });
-        let error = sync_transfers(transfers, 2).await.unwrap_err();
-        assert_eq!(error.to_string(), "first failure");
-        assert!(drained.get());
-    }
-
-    #[tokio::test]
-    async fn sync_counts_all_completed_and_skipped_transfers() {
-        let transfers = (0..7).map(|n| async move { Ok(n % 2 == 0) });
-        assert_eq!(sync_transfers(transfers, 2).await.unwrap(), (4, 3));
-    }
 
     #[test]
     fn parses_remote_paths() {

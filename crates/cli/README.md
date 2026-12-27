@@ -26,7 +26,7 @@ proxy. This applies only to tailnet IP addresses and `.ts.net` hosts. An explici
 | `atlas files put <local> <bucket/key>` | streaming upload with SigV4 (automatic 16 MiB S3 Multipart Upload above `--multipart-mb`, default 64 MiB) |
 | `atlas files get <bucket/key> [out \| -] [--range A-B]` | atomic streaming download or Range slice to file or stdout |
 | `atlas files cp <src> <dst> [-r]` | local↔remote or zero-reupload server-side `CopyObject` |
-| `atlas files sync <src> <dst> [-j N] [--delete] [--dry-run]` | incremental directory↔bucket sync verified by size and SHA-256, with 8 concurrent transfers by default (1–32) |
+| `atlas files sync <src> <dst> [-j N] [--delete] [--dry-run] [--verify] [--json]` | incremental directory↔bucket sync verified by size and SHA-256, with 8 concurrent transfers by default (1–32) |
 | `atlas files rm <bucket/key> [-r]` · `stat` · `search` · `presign` | single/batch delete, metadata & SHA-256 inspection, full-text search, online/offline SigV4 presigned URLs |
 | `atlas photos search <q>` · `similar <id>` · `upload <paths...>` · `get <id>` · `people` · `albums` · `stats` | semantic & OCR photo search, SHA-256 deduplicated library upload, original/WebP thumbnail download |
 | `atlas keys ls \| create <name> \| revoke <id> \| rm <id>` | mint scoped API/S3 keys (`--scopes`, `--buckets`, `--rps`, `--expires-days`) and revoke instantly |
@@ -59,6 +59,36 @@ Use `--depth 0` for totals only and `--top N` for up to 1000 largest keys.
 without a final slash. For example, `files/projects` selects keys under
 `projects/` and leaves `projects-old/` and the object `projects` alone.
 Use `rm` without `-r` to remove one object.
+
+### Plan and verify a sync
+
+Use `s3://` for the remote side and `./` or an absolute path for local
+directories. Check a plan before enabling deletions.
+
+```sh
+atlas files sync ./export s3://files/projects --dry-run --delete --json
+atlas files sync ./export s3://files/projects --verify --json
+atlas files sync s3://files/projects ./restore --verify -j 4 --json
+```
+
+On success, `--json` emits one report with `source`, `destination`, `dry_run`,
+`transfers`, `transfer_bytes`, `unchanged`, `deletes`, `delete_bytes` and
+`changes`. Changes are sorted by relative path. Each includes `action`,
+`path`, `bytes` and a reason such as `missing`, `size`, `sha256`,
+`missing_sha256` or `destination_only`. Plans and actual runs use the same
+comparison. A plan reflects the files present when it ran.
+
+Equal sizes require a matching SHA-256 to skip a transfer. Downloads from
+`sync` and recursive copy check the listed size and any listed SHA-256 before
+replacing the local file. Add `--verify` to require a digest for every sync
+download and check each upload with a separate metadata request. Folder
+markers are ignored during sync.
+
+`--delete` removes destination-only files after transfers succeed. An
+incomplete listing, transfer error or verification failure stops the sync
+before deletion. A failure returns a nonzero exit status with a diagnostic on
+stderr. Completed transfers remain in place. Retry after correcting the
+problem to skip files that already match.
 
 ---
 

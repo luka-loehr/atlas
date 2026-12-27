@@ -6,8 +6,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
-use atlas_common::crypto::{hex_encode, sha256_hex};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use atlas_common::crypto::{generate_prefixed_id, hex_encode, sha256_hex};
+use atlas_common::models::ObjectInfo;
 use atlas_common::s3::{EMPTY_SHA256, sign_request_headers};
 use atlas_common::validate::uri_encode;
 use chrono::Utc;
@@ -262,6 +263,11 @@ impl AtlasClient {
         let bytes = tokio::fs::read(local_path)
             .await
             .with_context(|| format!("cannot read {}", local_path.display()))?;
+        ensure!(
+            bytes.len() as u64 == file_size,
+            "file changed while reading {}",
+            local_path.display()
+        );
         let sha256 = sha256_hex(&bytes);
         let encoded_key = uri_encode(key, false);
 
@@ -343,12 +349,19 @@ impl AtlasClient {
             let mut whole_hasher = Sha256::new();
             let mut parts: Vec<(usize, String)> = Vec::new();
             let mut part_number = 1usize;
+            let mut sent = 0u64;
 
             loop {
                 let chunk = read_chunk(&mut file, MULTIPART_PART_SIZE).await?;
                 if chunk.is_empty() {
                     break;
                 }
+                sent += chunk.len() as u64;
+                ensure!(
+                    sent <= file_size,
+                    "file grew during upload: {}",
+                    local_path.display()
+                );
                 whole_hasher.update(&chunk);
                 let part_sha = sha256_hex(&chunk);
                 let query = format!(
@@ -373,6 +386,12 @@ impl AtlasClient {
                 parts.push((part_number, etag));
                 part_number += 1;
             }
+
+            ensure!(
+                sent == file_size,
+                "file shrank during upload: {}",
+                local_path.display()
+            );
 
             // 3. Complete multipart upload
             let mut xml = String::from("<CompleteMultipartUpload>");
@@ -444,6 +463,22 @@ impl AtlasClient {
         out_path: &Path,
         range: Option<&str>,
     ) -> Result<u64> {
+        let resp = self.object_response(bucket, key, range).await?;
+        stream_response_to_path(resp, out_path, None).await
+    }
+
+    /// Check the listing snapshot while streaming, before replacing the destination.
+    pub async fn get_listed_object(&self, obj: &ObjectInfo, out_path: &Path) -> Result<u64> {
+        let resp = self.object_response(&obj.bucket, &obj.key, None).await?;
+        stream_response_to_path(resp, out_path, Some(obj)).await
+    }
+
+    async fn object_response(
+        &self,
+        bucket: &str,
+        key: &str,
+        range: Option<&str>,
+    ) -> Result<Response> {
         let encoded_key = uri_encode(key, false);
         let req = if self.has_s3_keys() {
             let raw_path = format!("/s3/{bucket}/{encoded_key}");
@@ -461,14 +496,12 @@ impl AtlasClient {
             req
         };
 
-        let resp = check_response(
+        check_response(
             req.send()
                 .await
                 .with_context(|| format!("download failed for {bucket}/{key}"))?,
         )
-        .await?;
-
-        stream_response_to_path(resp, out_path).await
+        .await
     }
 
     /// Streams any Bearer-authenticated GET endpoint (e.g. photo original/thumb) to a file or `-`.
@@ -479,7 +512,7 @@ impl AtlasClient {
             .await
             .with_context(|| format!("download failed: GET {path}"))?;
         let resp = check_response(resp).await?;
-        stream_response_to_path(resp, out_path).await
+        stream_response_to_path(resp, out_path, None).await
     }
 
     /// Uploads a photo/video asset to `PUT /v1/assets` with `X-Filename`, `X-Content-Hash`, `X-Source: cli`.
@@ -513,8 +546,12 @@ impl AtlasClient {
 }
 
 /// Streams a `reqwest::Response` to stdout (`"-"`) or atomically via a temp file + rename.
-pub async fn stream_response_to_path(mut resp: Response, out_path: &Path) -> Result<u64> {
-    if out_path == Path::new("-") {
+async fn stream_response_to_path(
+    mut resp: Response,
+    out_path: &Path,
+    expected: Option<&ObjectInfo>,
+) -> Result<u64> {
+    if expected.is_none() && out_path == Path::new("-") {
         let mut stdout = tokio::io::stdout();
         let mut total = 0u64;
         while let Some(chunk) = resp.chunk().await? {
@@ -533,37 +570,57 @@ pub async fn stream_response_to_path(mut resp: Response, out_path: &Path) -> Res
         .await
         .with_context(|| format!("cannot create directory {}", parent.display()))?;
 
-    let tmp_path = parent.join(format!(
-        ".atlas-dl-{}-{}.tmp",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
-    let mut file = File::create(&tmp_path)
+    let size = expected
+        .map(|obj| u64::try_from(obj.size))
+        .transpose()
+        .context("invalid download size")?;
+    let tmp_path = parent.join(format!(".{}.tmp", generate_prefixed_id("atlas-dl", 12)?));
+    let mut file = File::create_new(&tmp_path)
         .await
         .with_context(|| format!("cannot create {}", tmp_path.display()))?;
 
     let mut total = 0u64;
     let res: Result<()> = async {
+        let mut digest = expected
+            .filter(|obj| !obj.sha256.is_empty())
+            .map(|obj| (Sha256::new(), &obj.sha256));
         while let Some(chunk) = resp.chunk().await? {
-            file.write_all(&chunk).await?;
             total += chunk.len() as u64;
+            ensure!(
+                size.is_none_or(|n| total <= n),
+                "download larger than listed: {}",
+                out_path.display()
+            );
+            if let Some((hash, _)) = &mut digest {
+                hash.update(&chunk);
+            }
+            file.write_all(&chunk).await?;
+        }
+        ensure!(
+            size.is_none_or(|n| total == n),
+            "download size mismatch: {}",
+            out_path.display()
+        );
+        if let Some((hash, expected)) = digest {
+            ensure!(
+                hex_encode(&hash.finalize()).eq_ignore_ascii_case(expected),
+                "download SHA-256 mismatch: {}",
+                out_path.display()
+            );
         }
         file.flush().await?;
         file.sync_all().await?;
-        Ok(())
+        drop(file);
+        tokio::fs::rename(&tmp_path, out_path)
+            .await
+            .with_context(|| format!("failed to finalize {}", out_path.display()))
     }
     .await;
 
     if let Err(e) = res {
-        drop(file);
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(e);
     }
-    drop(file);
-
-    tokio::fs::rename(&tmp_path, out_path)
-        .await
-        .with_context(|| format!("failed to finalize {}", out_path.display()))?;
     Ok(total)
 }
 

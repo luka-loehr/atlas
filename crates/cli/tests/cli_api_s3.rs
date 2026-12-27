@@ -65,6 +65,7 @@ struct MockDb {
     page_size: Option<usize>,
     omit_cursor: bool,
     repeat_cursor: bool,
+    stale_stat: bool,
 }
 
 impl MockDb {
@@ -482,7 +483,11 @@ async fn h_object_stat(
             key,
             size: obj.data.len() as i64,
             etag: obj.etag.clone(),
-            sha256: obj.sha256.clone(),
+            sha256: if db.stale_stat {
+                "0".repeat(64)
+            } else {
+                obj.sha256.clone()
+            },
             content_type: obj.content_type.clone(),
             metadata: obj.metadata.clone(),
             asset_id: None,
@@ -1800,4 +1805,181 @@ async fn files_incomplete_listing_aborts_before_recursive_deletes() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete listing"));
         assert_eq!(st.inner.lock().unwrap().objects.len(), 3);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_json_plan_matches_verified_changes_without_touching_siblings() {
+    let (url, st) = start_mock_server().await;
+    let key = format!("{TEST_AK}:{TEST_SK}");
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_API_KEY", key.as_str())];
+    let dir = temp_test_dir("plan");
+    for (name, data) in [
+        ("a", "new"),
+        ("b", "beta"),
+        ("c", ""),
+        ("d", "same"),
+        ("e", "test"),
+    ] {
+        std::fs::write(dir.join(name), data).unwrap();
+    }
+    seed_files(
+        &st,
+        &[
+            ("out/a", b"old"),
+            ("out/b", b"b"),
+            ("out/d", b"same"),
+            ("out/e", b"test"),
+            ("out/f", b"stale"),
+            ("out-old/f", b"keep"),
+            ("out/", b""),
+        ],
+    );
+    {
+        let mut db = st.inner.lock().unwrap();
+        db.page_size = Some(2);
+        db.objects
+            .get_mut(&("files".into(), "out/e".into()))
+            .unwrap()
+            .sha256
+            .clear();
+    }
+    let mut args = vec![
+        "files",
+        "sync",
+        dir.to_str().unwrap(),
+        "s3://files/out",
+        "--delete",
+        "--verify",
+        "--json",
+        "--dry-run",
+    ];
+    let mut plan = atlas_json(&args, &env);
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["transfers"], 4);
+    assert_eq!(plan["unchanged"], 1);
+    assert_eq!(plan["deletes"], 1);
+    assert_eq!(plan["delete_bytes"], 5);
+    assert_eq!(plan["transfer_bytes"], 11);
+    assert_eq!(
+        plan["changes"],
+        json!([
+            {"path":"a","action":"upload","bytes":3,"reason":"sha256"},
+            {"path":"b","action":"upload","bytes":4,"reason":"size"},
+            {"path":"c","action":"upload","bytes":0,"reason":"missing"},
+            {"path":"e","action":"upload","bytes":4,"reason":"missing_sha256"},
+            {"path":"f","action":"delete","bytes":5,"reason":"destination_only"}
+        ])
+    );
+    {
+        let db = st.inner.lock().unwrap();
+        assert_eq!(db.objects[&("files".into(), "out/a".into())].data, b"old");
+        assert!(!db.objects.contains_key(&("files".into(), "out/c".into())));
+        assert!(db.objects.contains_key(&("files".into(), "out/f".into())));
+    }
+    args.pop();
+    plan["dry_run"] = json!(false);
+    assert_eq!(atlas_json(&args, &env), plan);
+    let unchanged = atlas_json(&args, &env);
+    assert_eq!(unchanged["unchanged"], 5);
+    assert_eq!(unchanged["changes"], json!([]));
+    {
+        let db = st.inner.lock().unwrap();
+        assert!(
+            db.objects
+                .contains_key(&("files".into(), "out-old/f".into()))
+        );
+        assert!(db.objects.contains_key(&("files".into(), "out/".into())));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_upload_verification_keeps_pending_deletes() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    let dir = temp_test_dir("verify-put");
+    std::fs::write(dir.join("a"), b"new").unwrap();
+    seed_files(&st, &[("out/stale", b"keep")]);
+    st.inner.lock().unwrap().stale_stat = true;
+    let out = run_atlas(
+        &[
+            "files",
+            "sync",
+            dir.to_str().unwrap(),
+            "s3://files/out",
+            "--delete",
+            "--verify",
+            "--json",
+        ],
+        &env,
+        None,
+    );
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("upload verification failed"));
+    assert!(
+        st.inner
+            .lock()
+            .unwrap()
+            .objects
+            .contains_key(&("files".into(), "out/stale".into()))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_verifies_download_before_replace_and_only_then_deletes() {
+    let (url, st) = start_mock_server().await;
+    let env = [("ATLAS_URL", url.as_str()), ("ATLAS_TOKEN", "legacy-token")];
+    let dir = temp_test_dir("verify-get");
+    let dest = dir.join("dest");
+    let target = dest.join("a");
+    let stale = dest.join("stale");
+    seed_files(&st, &[("out/a", b"new"), ("out-old/b", b"keep")]);
+    let mut args = vec![
+        "files",
+        "sync",
+        "s3://files/out",
+        dest.to_str().unwrap(),
+        "--delete",
+        "--verify",
+        "--json",
+        "--dry-run",
+    ];
+    let plan = atlas_json(&args, &env);
+    assert_eq!(
+        plan["changes"],
+        json!([{"path":"a","action":"download","reason":"missing","bytes":3}])
+    );
+    assert!(!dest.exists());
+    args.pop();
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::write(&stale, b"keep").unwrap();
+    for digest in ["", &"f".repeat(64)] {
+        st.inner
+            .lock()
+            .unwrap()
+            .objects
+            .get_mut(&("files".into(), "out/a".into()))
+            .unwrap()
+            .sha256 = digest.into();
+        let out = run_atlas(&args, &env, None);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("SHA-256"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert!(stale.exists());
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
+    }
+    seed_files(&st, &[("out/a", b"new"), ("out/sub/zero", b"")]);
+    let report = atlas_json(&args, &env);
+    assert_eq!(report["transfers"], 2);
+    assert_eq!(report["transfer_bytes"], 3);
+    assert_eq!(report["delete_bytes"], 4);
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!(std::fs::read(dest.join("sub/zero")).unwrap(), b"");
+    assert!(!stale.exists());
+    assert_eq!(atlas_json(&args, &env)["unchanged"], 2);
+    std::fs::remove_dir_all(dir).unwrap();
 }
