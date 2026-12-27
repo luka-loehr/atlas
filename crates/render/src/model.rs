@@ -161,7 +161,13 @@ impl Job {
                 !movie || (width.is_multiple_of(2) && height.is_multiple_of(2)),
                 "video needs even dimensions"
             );
-            (last - first + 1).min(if width * height > 3_000_000 { 1 } else { 3 })
+            // Beyond two workers on a single midrange GPU, simultaneous scene
+            // setup and VRAM use can cost more than the extra overlap saves.
+            (last - first + 1).min(if width * height > 3_000_000 || vram < 4800 {
+                1
+            } else {
+                2
+            })
         } else {
             1
         };
@@ -350,7 +356,7 @@ mod tests {
             parse(json!({"kind":"blender","entry":"a.blend","start":24,"end":29}))
                 .unwrap()
                 .workers,
-            3
+            2
         );
         assert_eq!(
             parse(json!({"kind":"blender","entry":"a.blend","width":3840,"height":2160,"end":20}))

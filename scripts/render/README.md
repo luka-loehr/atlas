@@ -234,7 +234,7 @@ The runtime substitutes `{output}` and `{output_dir}` inside each argument.
 | Fields | Meaning and defaults |
 | --- | --- |
 | `kind`, `entry`, `args` | Choose a runtime and a project-relative entry. Only FFmpeg permits an absent entry. Arguments are an array of strings. |
-| `workers` | 1–8 per job. Omit for automatic selection. Blender splits frames across workers. Remotion uses this as concurrency. Scripts decide how to use it. |
+| `workers` | 1–8 per job. Omit for automatic selection. Blender defaults to two workers for multiple frames up to three megapixels with at least 4800 MiB of GPU budget. Larger frames default to one. Remotion uses this as concurrency. Scripts decide how to use it. |
 | `vram_mib` | Total estimated GPU memory for the job, including all workers. Minimum 256, maximum `vram_budget_mib` from `info`. The server estimates this when omitted. |
 | `timeout_secs` | Execution deadline from 10 to 86,400 seconds. Default 7,200. Time in the queue is excluded. |
 | `width`, `height` | 1–16,384 each. Default 1920 × 1080. Blender movies require even dimensions. |
@@ -325,7 +325,7 @@ can each limit GPU utilization.
 Set `manage_ml` to `true` only on a host with `atlas-ml.service` where temporary
 ML downtime is acceptable. The daemon records a lease before stopping an active
 ML worker. It restores that worker once the queue has been idle for about eight seconds.
-It also checks for a leftover lease on restart. A previously inactive worker stays inactive.
+If the queue is blocked with no running jobs for two minutes, the service restores ML and waits 30 seconds before trying again. It also checks for a leftover lease on restart. A previously inactive worker stays inactive.
 
 | Limit | Value with the supplied configuration |
 | --- | --- |

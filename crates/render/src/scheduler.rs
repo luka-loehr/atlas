@@ -96,6 +96,7 @@ pub async fn run(s: Shared) -> Result<()> {
     let mut last = String::new();
     let mut idle = Instant::now();
     let mut leased = false;
+    let mut retry_at = Instant::now();
     loop {
         let (waiting, has_active) = {
             let q = s.queue.lock().await;
@@ -107,7 +108,15 @@ pub async fn run(s: Shared) -> Result<()> {
         if has_active {
             idle = Instant::now()
         }
-        if leased && !has_active && !waiting && idle.elapsed() >= Duration::from_secs(8) {
+        // Do not hold ML offline indefinitely when an external process or
+        // resource limit prevents any work from starting.
+        if leased
+            && !has_active
+            && idle.elapsed() >= Duration::from_secs(if waiting { 120 } else { 8 })
+        {
+            if waiting {
+                retry_at = Instant::now() + Duration::from_secs(30);
+            }
             worker::restore(&s).await?;
             leased = false;
         }
@@ -119,6 +128,7 @@ pub async fn run(s: Shared) -> Result<()> {
             Ok(mut gpu) => {
                 if waiting
                     && !leased
+                    && Instant::now() >= retry_at
                     && memory_ready()
                     && gpu.temperature < 84
                     && model::free_space(&s.config.root)? >= 2 * model::GIB
