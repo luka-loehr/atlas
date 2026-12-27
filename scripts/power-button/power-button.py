@@ -114,9 +114,20 @@ def main():
     for fd in fds:
         poller.register(fd, select.POLLIN)
 
-    while True:
+    while fds:
         for fd, _ in poller.poll():
-            data = os.read(fd, EVENT_SIZE)
+            # A pipe can report a hangup while complete events are still
+            # queued. Drain them, then retire the descriptor on EOF.
+            try:
+                data = os.read(fd, EVENT_SIZE)
+            except OSError as e:
+                print(f"cannot read {fds[fd]}: {e}", file=sys.stderr)
+                data = b""
+            if not data:
+                poller.unregister(fd)
+                os.close(fd)
+                del fds[fd]
+                continue
             if len(data) != EVENT_SIZE:
                 continue
             _, _, etype, code, value = struct.unpack(EVENT_FORMAT, data)
@@ -137,6 +148,10 @@ def main():
                     print("gesture matched — powering off", flush=True)
                     subprocess.run(["systemctl", "poweroff"], check=False)
                     return 0
+
+    # A test pipe closing is normal. In service mode let systemd rediscover
+    # the devices if all of them disappeared.
+    return 0 if args.dry_run else 1
 
 
 if __name__ == "__main__":
