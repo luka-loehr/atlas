@@ -11,9 +11,15 @@ the sleep-when-idle box awake.
 |---|---|
 | `build` | `cargo check --locked --workspace` in the checkout (`~/atlas`, override with `ATLAS_REPO`) |
 | `server-http` | `GET 127.0.0.1:8787/health` → 200 (the one route that needs no token) |
-| `ml-http` | `GET 127.0.0.1:8786/health` → 200 (atlas-ml, loopback only) |
+| `ml-http` | `GET 127.0.0.1:8786/health` → 200 or a confirmed GPU lease while ML is paused |
 | `docker-stack` | `atlas-postgres` running+healthy |
 | `postgres` | `pg_isready` + `SELECT 1` as user `atlas`, db `atlas`, inside the container |
+
+During a render, Atlas can release the GPU by stopping ML. The scheduler then
+refreshes an empty file in `/run/atlas-renderd`. An inactive ML service counts as
+planned downtime only while the renderer is active and the file is under 45
+seconds old. A failed ML unit always fails the lease check. The durable restart
+marker remains private to the renderer.
 
 Service checks retry (default 12 × 10 s under systemd, 3 × 10 s interactive —
 override with `ATLAS_HEALTH_RETRIES` / `ATLAS_HEALTH_RETRY_SLEEP`) because

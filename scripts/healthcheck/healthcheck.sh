@@ -4,7 +4,7 @@
 # Verifies:
 #   1. the workspace compiles (cargo check --locked)
 #   2. atlas-server answers on :8787 (/health is open and returns no data)
-#   3. atlas-ml answers on its loopback port :8786
+#   3. atlas-ml answers on :8786 or has explicitly yielded to a live render
 #   4. the database container is up and healthy
 #   5. Postgres accepts connections and answers SELECT 1
 #
@@ -26,9 +26,10 @@ RETRIES="${ATLAS_HEALTH_RETRIES:-3}"
 RETRY_SLEEP="${ATLAS_HEALTH_RETRY_SLEEP:-10}"
 BACKEND_CONTAINERS=(atlas-postgres)
 
-mkdir -p "$STATE"
+mkdir -p "$STATE" || exit 2
 LOG="$STATE/last-run.log"; : > "$LOG"
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d) || exit 2
+trap 'rm -rf "$TMP"' EXIT
 export PATH="$HOME/.cargo/bin:$PATH"
 N=0
 
@@ -67,6 +68,20 @@ check_http() { # <port> <path>
     case "$code" in 200) return 0 ;; *) return 1 ;; esac
 }
 
+check_ml() {
+    local lease="${ATLAS_RENDER_RUNTIME:-/run/atlas-renderd}/ml.lease"
+    local age stamp
+    if check_http 8786 /health; then return 0; fi
+    # The private spool and its recovery marker stay private.
+    [[ -f "$lease" && ! -L "$lease" ]] || return 1
+    stamp=$(stat -c %Y -- "$lease") || return 1
+    age=$(($(date +%s) - stamp))
+    ((age >= 0 && age < 45)) || return 1
+    systemctl is-active --quiet atlas-renderd.service || return 1
+    [[ $(systemctl show --property=ActiveState --value atlas-ml.service) == inactive ]] || return 1
+    echo "GPU leased to atlas-renderd. ML paused."
+}
+
 check_containers() {
     local c st bad=0
     for c in "${BACKEND_CONTAINERS[@]}"; do
@@ -88,12 +103,12 @@ check_postgres() {
 overall=0 failed=""
 run_check build 1 check_cargo || { overall=1; failed+=" build"; }
 run_check server-http "$RETRIES" check_http 8787 /health || { overall=1; failed+=" server-http"; }
-run_check ml-http "$RETRIES" check_http 8786 /health || { overall=1; failed+=" ml-http"; }
+run_check ml-http "$RETRIES" check_ml || { overall=1; failed+=" ml-http"; }
 run_check docker-stack "$RETRIES" check_containers || { overall=1; failed+=" docker-stack"; }
 run_check postgres "$RETRIES" check_postgres || { overall=1; failed+=" postgres"; }
 
-python3 - "$TMP" "$STATE/status.json" "$overall" <<'PY'
-import datetime, json, os, sys
+if ! python3 - "$TMP" "$STATE/status.json" "$overall" <<'PY'
+import datetime, json, os, sys, tempfile
 tmp, out, overall = sys.argv[1], sys.argv[2], sys.argv[3] == "0"
 checks, i = [], 1
 while os.path.exists(f"{tmp}/{i}.name"):
@@ -101,11 +116,23 @@ while os.path.exists(f"{tmp}/{i}.name"):
     checks.append({"name": rd("name"), "ok": rd("rc") == "0",
                    "seconds": int(rd("dur")), "detail": rd("out")[-2000:]})
     i += 1
-json.dump({"ok": overall,
-           "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-           "host": os.uname().nodename, "checks": checks},
-          open(out, "w"), indent=2)
+# Readers should see either the last complete report or the new one.
+with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(out), delete=False) as report:
+    try:
+        json.dump({"ok": overall,
+                   "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                   "host": os.uname().nodename, "checks": checks}, report, indent=2)
+        report.flush()
+        os.fchmod(report.fileno(), 0o644)
+        os.replace(report.name, out)
+    except BaseException:
+        os.unlink(report.name)
+        raise
 PY
+then
+    log "healthcheck FAILED to publish report"
+    exit 2
+fi
 
 stamp=$(date -u +%FT%TZ)
 if ((overall == 0)); then

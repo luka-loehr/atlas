@@ -48,3 +48,4 @@ jobs:
       - run: cargo test
       - run: python3 -m unittest discover -s scripts/render/runtime
       - run: python3 -m unittest discover -s scripts/disk-guard
+      - run: python3 -m unittest discover -s scripts/healthcheck

@@ -91,7 +91,23 @@ fn usage(used: u64, reserve: u64) -> u64 {
     used.saturating_sub(reserve.min(64))
 }
 
+// systemd owns the runtime directory. The health checker only needs one
+// signal, never access to manifests, customer files or the recovery marker.
+fn heartbeat(file: &std::path::Path, paused: bool) -> std::io::Result<()> {
+    if paused {
+        std::fs::write(file, [])
+    } else {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
 pub async fn run(s: Shared) -> Result<()> {
+    let signal = std::env::var_os("RUNTIME_DIRECTORY")
+        .map(|dir| std::path::PathBuf::from(dir).join("ml.lease"));
+    let mut refresh = Instant::now();
     let mut tasks = JoinSet::new();
     let mut last = String::new();
     let mut idle = Instant::now();
@@ -119,6 +135,15 @@ pub async fn run(s: Shared) -> Result<()> {
             }
             worker::restore(&s).await?;
             leased = false;
+            if let Some(file) = &signal {
+                heartbeat(file, false)?;
+            }
+        }
+        if leased && Instant::now() >= refresh {
+            if let Some(file) = &signal {
+                heartbeat(file, s.config.root.join("ml.lease").try_exists()?)?;
+            }
+            refresh = Instant::now() + Duration::from_secs(10);
         }
         match worker::gpu().await {
             Err(e) => {
@@ -135,6 +160,7 @@ pub async fn run(s: Shared) -> Result<()> {
                 {
                     worker::lease(&s).await?;
                     leased = true;
+                    refresh = Instant::now();
                     idle = Instant::now();
                     gpu = worker::gpu().await?;
                 }
@@ -188,6 +214,18 @@ pub async fn run(s: Shared) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_managed_pause_has_a_heartbeat() {
+        let path =
+            std::env::temp_dir().join(format!("atlas-signal-{:032x}", rand::random::<u128>()));
+        heartbeat(&path, false).unwrap();
+        assert!(!path.exists());
+        heartbeat(&path, true).unwrap();
+        heartbeat(&path, true).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        heartbeat(&path, false).unwrap();
+        assert!(!path.exists());
+    }
     fn queue() -> Queue {
         let mut q = Queue::new();
         for (id, owner, cost, state) in [
