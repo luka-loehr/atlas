@@ -873,7 +873,7 @@
       "delete": {
         "operationId": "s3DeleteBucket",
         "responses": {
-          "200": {
+          "204": {
             "description": "Bucket deleted"
           },
           "401": {
@@ -933,6 +933,16 @@
           "S3"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "s3DeleteObjects",
         "responses": {
@@ -980,7 +990,7 @@
       "delete": {
         "operationId": "s3DeleteObject",
         "responses": {
-          "200": {
+          "204": {
             "description": "204 No Content"
           },
           "401": {
@@ -1040,6 +1050,24 @@
           "S3"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "s3PostObject",
         "responses": {
@@ -1170,6 +1198,16 @@
           "IAM"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "patch": {
         "operationId": "updateAccount",
         "responses": {
@@ -1279,6 +1317,16 @@
           "Photos"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "patch": {
         "operationId": "renameAlbum",
         "responses": {
@@ -1323,6 +1371,16 @@
           "Photos"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "addAlbumAssets",
         "responses": {
@@ -1617,7 +1675,17 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/assets/{id}/caption": {
       "get": {
@@ -1641,6 +1709,16 @@
           "Photos"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "put": {
         "operationId": "putAssetCaption",
         "responses": {
@@ -1684,9 +1762,29 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/assets/{id}/rotate": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "rotateAsset",
         "responses": {
@@ -1730,7 +1828,25 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "size",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/assets/{id}/tile": {
       "get": {
@@ -1753,7 +1869,17 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/assets/{id}/transcript": {
       "get": {
@@ -1777,6 +1903,16 @@
           "Photos"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "put": {
         "operationId": "putAssetTranscript",
         "responses": {
@@ -1820,7 +1956,17 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/auth/whoami": {
       "get": {
@@ -1931,9 +2077,29 @@
         "tags": [
           "Buckets"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/buckets/{bucket}/copy": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "copyBucketObject",
         "responses": {
@@ -1957,6 +2123,16 @@
       }
     },
     "/v1/buckets/{bucket}/delete": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "batchDeleteBucketObjects",
         "responses": {
@@ -2000,7 +2176,17 @@
         "tags": [
           "Buckets"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/buckets/{bucket}/objects/{key}": {
       "delete": {
@@ -2066,6 +2252,24 @@
           "Buckets"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "put": {
         "operationId": "putBucketObject",
         "responses": {
@@ -2089,6 +2293,16 @@
       }
     },
     "/v1/buckets/{bucket}/presign": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "presignBucketObject",
         "responses": {
@@ -2132,7 +2346,25 @@
         "tags": [
           "Buckets"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/covers": {
       "get": {
@@ -2178,7 +2410,25 @@
         "tags": [
           "Drive"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "hash",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/drive/delete": {
       "post": {
@@ -2227,6 +2477,16 @@
       }
     },
     "/v1/drive/files/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "patch": {
         "operationId": "renameDriveFile",
         "responses": {
@@ -2270,7 +2530,17 @@
         "tags": [
           "Drive"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/drive/folders": {
       "post": {
@@ -2338,6 +2608,16 @@
           "Drive"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "patch": {
         "operationId": "renameDriveFolder",
         "responses": {
@@ -2586,7 +2866,17 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/graph/events": {
       "get": {
@@ -2632,7 +2922,17 @@
         "tags": [
           "Graph"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/graph/rebuild": {
       "post": {
@@ -2789,9 +3089,29 @@
         "tags": [
           "IAM"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/keys/{id}/revoke": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "revokeKey",
         "responses": {
@@ -2858,7 +3178,17 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "view",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/media/assets/{id}": {
       "get": {
@@ -2881,7 +3211,17 @@
         "tags": [
           "MediaSearch"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/media/search": {
       "get": {
@@ -2927,7 +3267,17 @@
         "tags": [
           "MediaSearch"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/openapi.json": {
       "get": {
@@ -2988,6 +3338,16 @@
           "Photos"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "patch": {
         "operationId": "updatePerson",
         "responses": {
@@ -3011,6 +3371,16 @@
       }
     },
     "/v1/people/{id}/merge": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "mergePerson",
         "responses": {
@@ -3121,7 +3491,17 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/search": {
       "get": {
@@ -3279,6 +3659,16 @@
           "Shares"
         ]
       },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "patch": {
         "operationId": "updateShare",
         "responses": {
@@ -3414,7 +3804,17 @@
         "tags": [
           "System"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/system/drives": {
       "get": {
@@ -3486,6 +3886,16 @@
       }
     },
     "/v1/system/power/{action}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "action",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "post": {
         "operationId": "systemPowerAction",
         "responses": {
@@ -3598,7 +4008,17 @@
         "tags": [
           "Photos"
         ]
-      }
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "bucket",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/work": {
       "get": {
