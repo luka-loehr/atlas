@@ -1,0 +1,39 @@
+name: Share Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'share/**'
+      - '.github/workflows/share.yml'
+  pull_request:
+    paths:
+      - 'share/**'
+      - '.github/workflows/share.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: share-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: share
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: share/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
