@@ -681,9 +681,9 @@ mod tests {
                 })
                 .collect();
             let mut fast_sum = 0.0f32;
-            for i in 0..n {
-                fast_sum +=
-                    batch_out[0][i].unwrap() + batch_out[1][i].unwrap() - batch_out[2][i].unwrap();
+            assert!(batch_out.iter().all(|scores| scores.len() == n));
+            for ((a, b), c) in batch_out[0].iter().zip(&batch_out[1]).zip(&batch_out[2]) {
+                fast_sum += a.unwrap() + b.unwrap() - c.unwrap();
             }
             let fast_ms = t1.elapsed().as_secs_f64() * 1000.0;
             assert!((legacy_sum - fast_sum).abs() < 1e-2);
