@@ -135,6 +135,7 @@ pub async fn rename(
     if n == 0 {
         return Err(ApiError::NotFound);
     }
+    drop(c);
     follow(&app, id).await;
     crate::photos::search::invalidate_lexicon().await;
     app.webhooks.emit_photos(
@@ -193,6 +194,7 @@ pub async fn add_assets(
             &[&id, &b.ids],
         )
         .await?;
+    drop(c);
     follow(&app, id).await;
     if n > 0 {
         app.webhooks.emit_photos(
@@ -223,6 +225,7 @@ pub async fn remove_assets(
             &[&id, &b.ids],
         )
         .await?;
+    drop(c);
     follow(&app, id).await;
     if n > 0 {
         app.webhooks.emit_photos(

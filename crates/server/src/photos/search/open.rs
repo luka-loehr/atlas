@@ -104,7 +104,7 @@ pub(super) async fn open_search(
         if year_range.is_some() {
             Ok(Vec::new())
         } else {
-            crate::graph::asset_ids_for_graph_query(&app.pool, &query_text, &[], GRAPH_LIMIT).await
+            crate::graph::search_boosts(&app.pool, &c, &query_text, &[], GRAPH_LIMIT).await
         }
     };
     let structured_params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[

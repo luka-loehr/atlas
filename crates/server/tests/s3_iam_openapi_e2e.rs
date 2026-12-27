@@ -867,6 +867,12 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         .unwrap();
     assert_eq!(got_photo.as_ref(), png_1x1);
     check_original_verification(&h, &asset_id, png_1x1).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        check_single_client_updates(&h, &asset_id),
+    )
+    .await
+    .expect("a request must never wait for its own database client");
 
     // 8. Regression guard: traversal uploadId (`../blobs`) on AbortMultipartUpload must 404 and leave blobs intact!
     let abort_trav = h
@@ -1239,4 +1245,112 @@ async fn check_original_verification(h: &TestHarness, id: &str, original: &[u8])
         .await
         .unwrap();
     assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), yes);
+}
+
+async fn check_single_client_updates(h: &TestHarness, id: &str) {
+    use serde_json::json;
+    // Hold all but one connection to simulate a busy server.
+    let mut busy = Vec::new();
+    for _ in 1..h.pool.status().max_size {
+        busy.push(h.pool.get().await.unwrap());
+    }
+    let send = |method, route: &str, body: Value| {
+        h.client
+            .request(method, format!("{}/v1/{route}", h.base_url))
+            .bearer_auth(&h.master_token)
+            .json(&body)
+            .send()
+    };
+    let album: Value = send(reqwest::Method::POST, "albums", json!({"title":"Sample"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let album = album["id"].as_i64().unwrap();
+    let route = format!("albums/{album}/assets");
+    let ids = json!({"ids":[id]});
+    send(
+        reqwest::Method::PATCH,
+        &format!("albums/{album}"),
+        json!({"title":"Sample 2"}),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    for method in [
+        reqwest::Method::POST,
+        reqwest::Method::DELETE,
+        reqwest::Method::POST,
+    ] {
+        send(method, &route, ids.clone())
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+
+    // Graph boosts run for both open and filtered text searches.
+    for q in ["sunset", "videos sunset"] {
+        h.client
+            .get(format!("{}/v1/search", h.base_url))
+            .bearer_auth(&h.master_token)
+            .query(&[("q", q)])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    // Reject the catalog write. No change to library state can survive.
+    let c = h.pool.get().await.unwrap();
+    c.batch_execute("ALTER TABLE objects ADD CONSTRAINT block_media_trash CHECK (bucket <> 'media' OR trashed_at IS NULL)").await.unwrap();
+    drop(c);
+    assert_eq!(
+        send(reqwest::Method::POST, "assets/trash", ids.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let c = h.pool.get().await.unwrap();
+    assert!(
+        c.query_one(
+            "SELECT trashed_at IS NULL FROM assets WHERE id = $1",
+            &[&id]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    c.batch_execute("ALTER TABLE objects DROP CONSTRAINT block_media_trash")
+        .await
+        .unwrap();
+    // Removing the final asset from this shared album must end its share,
+    // with no second pool checkout in either layer of the follow-up.
+    c.execute("INSERT INTO shares (id, title, album_id, asset_ids, expires_at) VALUES ('sample', 'Sample 2', $1, ARRAY[$2::text], now() + interval '1 day')", &[&album, &id]).await.unwrap();
+    drop(c);
+    for (action, trashed) in [("trash", true), ("restore", false)] {
+        send(
+            reqwest::Method::POST,
+            &format!("assets/{action}"),
+            ids.clone(),
+        )
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        let c = h.pool.get().await.unwrap();
+        let row = c.query_one(
+            "SELECT a.trashed_at IS NOT NULL, o.trashed_at IS NOT NULL, EXISTS (SELECT 1 FROM shares WHERE id = 'sample')
+             FROM assets a JOIN objects o ON a.id = o.asset_id WHERE a.id = $1 AND o.bucket = 'media'", &[&id]
+        ).await.unwrap();
+        assert_eq!(row.get::<_, bool>(0), trashed);
+        assert_eq!(row.get::<_, bool>(1), trashed);
+        assert!(!row.get::<_, bool>(2));
+    }
+    drop(busy);
 }
