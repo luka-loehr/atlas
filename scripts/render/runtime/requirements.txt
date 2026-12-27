@@ -1,0 +1,8 @@
+numpy==2.5.5
+pillow==13.0.0
+scipy==1.18.1
+soundfile==0.14.0
+moderngl==5.13.0
+opencv-python-headless==5.1.0.95
+cmudict>=1.1,<2
+playwright==1.66.1
