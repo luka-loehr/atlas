@@ -22,9 +22,10 @@ extension PhotoClient {
 
     /// Send a JSON body; returns the raw response data. Accepts any 2xx.
     @discardableResult
-    func sendRaw<B: Encodable>(_ method: String = "POST", _ path: String, body: B) async throws -> Data {
+    func sendRaw<B: Encodable>(_ method: String = "POST", _ path: String, body: B,
+                               timeout: TimeInterval = 30) async throws -> Data {
         guard let url = url(path) else { throw URLError(.badURL) }
-        var req = URLRequest(url: url, timeoutInterval: 30)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")

@@ -38,12 +38,42 @@ struct BackupIndex: Codable {
         !Task.isCancelled && hashes.count == count
     }
 
-    /// Recheck the version after the server round trip, before asking iOS
-    /// to delete anything. A missing date cannot identify a version.
-    func confirmed(_ id: String, modified: Date?, hashesOnServer: Set<String>) -> Bool {
+    /// Re-evaluate the exact asset version both before verification and
+    /// after the server round trip, before asking iOS to delete anything.
+    func cleanupHash(_ id: String, modified: Date?, created: Date?, olderThan cutoff: Date?,
+                     eligible: @autoclosure () -> Bool) -> String? {
         guard let entry = hashes[id], let modified,
-              entry.m == modified.timeIntervalSince1970 else { return false }
-        return hashesOnServer.contains(entry.h)
+              entry.m == modified.timeIntervalSince1970, onServer.contains(entry.h) else { return nil }
+        if let cutoff {
+            guard let created, created < cutoff else { return nil }
+        }
+        return eligible() ? entry.h : nil
+    }
+}
+
+/// A normal deduplication response may include trashed or missing files.
+/// Local cleanup requires explicit confirmation of the original bytes.
+struct OriginalVerification: Encodable {
+    let hashes: [String]
+    let verify_originals = true
+
+    private struct Reply: Decodable {
+        let have: [String]
+        let verified_originals: Bool
+    }
+
+    static func verify(_ candidates: [String: String],
+                       request: (Self) async throws -> Data) async throws -> [String: String] {
+        var confirmed = Set<String>()
+        for batch in Array(Set(candidates.values)).chunked(8) {
+            try Task.checkCancellation()
+            let data = try await request(Self(hashes: Array(batch)))
+            let response = try JSONDecoder().decode(Reply.self, from: data)
+            guard response.verified_originals else { throw URLError(.badServerResponse) }
+            confirmed.formUnion(Set(batch).intersection(response.have))
+        }
+        try Task.checkCancellation()
+        return candidates.filter { confirmed.contains($0.value) }
     }
 }
 
@@ -218,7 +248,7 @@ final class BackupService: NSObject {
     func autoCleanIfDue() {
         let last = UserDefaults.standard.object(forKey: Self.lastCleanKey) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 20 * 3600, !cleaning, scanned, phase == .idle else { return }
-        let cutoff = Calendar.current.date(byAdding: .day, value: -Self.keepDays, to: Date()) ?? Date()
+        guard let cutoff = Calendar.current.date(byAdding: .day, value: -Self.keepDays, to: Date()) else { return }
         deleteBackedUpFromDevice(olderThan: cutoff, minimum: Self.minBatch)
     }
 
@@ -614,8 +644,7 @@ final class BackupService: NSObject {
 
     // MARK: Delete backed-up photos from the iPhone
 
-    /// Deletes every photo and video of this iPhone whose content atlas has,
-    /// re-checked with the server right before. iOS asks for confirmation.
+    /// Verify only eligible originals, then let iOS ask for confirmation.
     func deleteBackedUpFromDevice(olderThan cutoff: Date? = nil, minimum: Int = 1) {
         guard !cleaning else { return }
         cleaning = true
@@ -625,29 +654,33 @@ final class BackupService: NSObject {
             await passTask?.value
             guard scanned, phase == .idle, !Task.isCancelled else { return }
             let client = PhotoClient(host: host)
-            var byHash: [String: [String]] = [:]
-            for (id, e) in state.hashes where state.onServer.contains(e.h) { byHash[e.h, default: []].append(id) }
-            var confirmed = Set<String>()
+            let candidates = await Task.detached(priority: .utility) { [state] in
+                Self.cleanupCandidates(state, olderThan: cutoff)
+            }.value
+            guard candidates.count >= minimum, scanned, phase == .idle,
+                  host == client.host, !Task.isCancelled else { return }
+
+            // Do not rehash the same videos on every foreground event, even
+            // when the server is old or some originals are unavailable.
+            if cutoff != nil { UserDefaults.standard.set(Date(), forKey: Self.lastCleanKey) }
+            let verified: [String: String]
             do {
-                for batch in Array(byHash.keys).chunked(200) {
-                    confirmed.formUnion(try await client.exists(hashes: Array(batch)))
+                verified = try await OriginalVerification.verify(candidates) { body in
+                    guard scanned, phase == .idle, host == client.host else { throw CancellationError() }
+                    return try await client.sendRaw("POST", "/assets/exists", body: body, timeout: 300)
                 }
             } catch {
-                log.error("cleanup: atlas unreachable")
+                log.error("cleanup skipped: unable to verify originals")
                 return
             }
-            guard scanned, phase == .idle, !Task.isCancelled, host == client.host else { return }
-            let ids = byHash.filter { confirmed.contains($0.key) }.flatMap(\.value)
-            let assets = Self.fetchAssets(ids).filter { asset in
-                asset.canPerform(.delete)
-                    && state.confirmed(asset.localIdentifier, modified: asset.modificationDate ?? asset.creationDate,
-                                       hashesOnServer: confirmed)
-                    && (cutoff == nil || (asset.creationDate ?? .distantFuture) < cutoff!)
+            guard verified.count >= minimum, scanned, phase == .idle,
+                  host == client.host, !Task.isCancelled else { return }
+            let assets = Self.fetchAssets(Array(verified.keys)).filter { asset in
+                guard let hash = verified[asset.localIdentifier] else { return false }
+                return Self.cleanupHash(asset, state: state, olderThan: cutoff) == hash
             }
             guard assets.count >= minimum else { return }
             let bytes = Self.estimatedBytes(assets)
-            // asked once per day at most, whatever the answer
-            if cutoff != nil { UserDefaults.standard.set(Date(), forKey: Self.lastCleanKey) }
             do {
                 try await PHPhotoLibrary.shared().performChanges {
                     PHAssetChangeRequest.deleteAssets(assets as NSArray)

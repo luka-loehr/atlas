@@ -15,6 +15,39 @@ extension BackupService {
         return out
     }
 
+    nonisolated static func cleanupCandidates(_ state: BackupIndex, olderThan cutoff: Date?) -> [String: String] {
+        let options = PHFetchOptions()
+        options.includeAssetSourceTypes = [.typeUserLibrary]
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+        if let cutoff { options.predicate = NSPredicate(format: "creationDate < %@", cutoff as NSDate) }
+        let result = PHAsset.fetchAssets(with: options)
+        var candidates: [String: String] = [:]
+        result.enumerateObjects { asset, _, stop in
+            if let hash = cleanupHash(asset, state: state, olderThan: cutoff) {
+                candidates[asset.localIdentifier] = hash
+                // Bound automatic disk work to the oldest eligible items.
+                if cutoff != nil && candidates.count >= 100 { stop.pointee = true }
+            }
+        }
+        return candidates
+    }
+
+    nonisolated static func cleanupHash(_ asset: PHAsset, state: BackupIndex, olderThan cutoff: Date?) -> String? {
+        state.cleanupHash(asset.localIdentifier, modified: asset.modificationDate ?? asset.creationDate,
+                          created: asset.creationDate, olderThan: cutoff,
+                          eligible: asset.canPerform(.delete) && hasSingleOriginal(asset))
+    }
+
+    /// The uploader backs up one resource. Keep Live Photos, edits and
+    /// paired files locally until every component can be verified.
+    nonisolated private static func hasSingleOriginal(_ asset: PHAsset) -> Bool {
+        guard !asset.mediaSubtypes.contains(.photoLive) else { return false }
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard resources.count == 1, let resource = resources.first else { return false }
+        return (asset.mediaType == .image && resource.type == .photo)
+            || (asset.mediaType == .video && resource.type == .video)
+    }
+
     /// The untouched original resource whose bytes define the atlas id.
     nonisolated static func primaryResource(_ asset: PHAsset) -> PHAssetResource? {
         let resources = PHAssetResource.assetResources(for: asset)
