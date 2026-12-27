@@ -542,21 +542,57 @@ pub async fn commit_object_from_temp(
     }
     let _ = tokio::fs::remove_file(temp_path).await;
 
-    // 3. If bucket == "files", sync into `drive_folders` + `drive_files` + text extraction queue
+    store_object(
+        app,
+        principal,
+        PutObjectResponse {
+            bucket: bucket.to_string(),
+            key,
+            size: size as i64,
+            etag: etag.to_string(),
+            sha256: sha256.to_string(),
+            content_type,
+            asset_id,
+            drive_file_id: None,
+        },
+        custom_metadata,
+    )
+    .await
+}
+
+/// Uploads and copies must commit their Drive row, extraction job and catalog
+/// entry together. Reclaim a replaced blob only after that commit succeeds.
+async fn store_object(
+    app: &App,
+    principal: &Principal,
+    object: PutObjectResponse,
+    custom_metadata: BTreeMap<String, String>,
+) -> ApiResult<PutObjectResponse> {
     let now = Utc::now();
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
+    let PutObjectResponse {
+        bucket,
+        key,
+        size,
+        etag,
+        sha256,
+        content_type,
+        asset_id,
+        ..
+    } = &object;
     let drive_file_id = if bucket == "files" {
-        sync_files_object_to_drive(app, &key, sha256, size as i64, &content_type, now).await?
+        sync_files_object_to_drive(&c, key, sha256, *size, content_type, now).await?
     } else {
         None
     };
 
     let meta_json =
         serde_json::to_value(&custom_metadata).unwrap_or(Value::Object(Default::default()));
-    let c = app.pool.get().await?;
     let prev_sha: Option<String> = c
         .query_opt(
             "SELECT sha256 FROM objects WHERE bucket = $1 AND key = $2",
-            &[&bucket, &key],
+            &[bucket, key],
         )
         .await?
         .map(|r| r.get(0));
@@ -579,37 +615,35 @@ pub async fn commit_object_from_temp(
                trashed_at = NULL,
                updated_at = EXCLUDED.updated_at",
         &[
-            &bucket,
-            &key,
-            &sha256,
-            &etag,
-            &(size as i64),
-            &content_type,
+            bucket,
+            key,
+            sha256,
+            etag,
+            size,
+            content_type,
             &meta_json,
-            &asset_id,
+            asset_id,
             &drive_file_id,
             &principal.account_id,
             &now,
         ],
     )
     .await?;
-    drop(c);
+    c.commit().await?;
+    drop(conn);
+    if drive_file_id.is_some() {
+        app.jobs_wake.notify_waiters();
+    }
 
     if let Some(old) = prev_sha
-        && old != sha256
+        && &old != sha256
     {
         gc_unreferenced_blobs(app, &[old]).await?;
     }
 
     Ok(PutObjectResponse {
-        bucket: bucket.to_string(),
-        key,
-        size: size as i64,
-        etag: etag.to_string(),
-        sha256: sha256.to_string(),
-        content_type,
-        asset_id,
         drive_file_id,
+        ..object
     })
 }
 
@@ -1092,68 +1126,23 @@ pub async fn copy_object(
         None
     };
 
-    let now = Utc::now();
-    let drive_file_id = if dst_bucket == "files" {
-        sync_files_object_to_drive(
-            app,
-            &dst_key,
-            &src_info.sha256,
-            src_info.size,
-            &src_info.content_type,
-            now,
-        )
-        .await?
-    } else {
-        None
-    };
-
     let meta = metadata_override.unwrap_or(src_info.metadata);
-    let meta_json = serde_json::to_value(&meta).unwrap_or(Value::Object(Default::default()));
-
-    let c = app.pool.get().await?;
-    c.execute(
-        "INSERT INTO objects (
-            bucket, key, sha256, etag, size_bytes, content_type,
-            custom_metadata, asset_id, drive_file_id, owner_account_id, trashed_at, updated_at
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11)
-         ON CONFLICT (bucket, key) DO UPDATE
-           SET sha256 = EXCLUDED.sha256,
-               etag = EXCLUDED.etag,
-               size_bytes = EXCLUDED.size_bytes,
-               content_type = EXCLUDED.content_type,
-               custom_metadata = EXCLUDED.custom_metadata,
-               asset_id = EXCLUDED.asset_id,
-               drive_file_id = EXCLUDED.drive_file_id,
-               owner_account_id = EXCLUDED.owner_account_id,
-               trashed_at = NULL,
-               updated_at = EXCLUDED.updated_at",
-        &[
-            &dst_bucket,
-            &dst_key,
-            &src_info.sha256,
-            &src_info.etag,
-            &src_info.size,
-            &src_info.content_type,
-            &meta_json,
-            &asset_id,
-            &drive_file_id,
-            &principal.account_id,
-            &now,
-        ],
+    store_object(
+        app,
+        principal,
+        PutObjectResponse {
+            bucket: dst_bucket.to_string(),
+            key: dst_key,
+            size: src_info.size,
+            etag: src_info.etag,
+            sha256: src_info.sha256,
+            content_type: src_info.content_type,
+            asset_id,
+            drive_file_id: None,
+        },
+        meta,
     )
-    .await?;
-
-    Ok(PutObjectResponse {
-        bucket: dst_bucket.to_string(),
-        key: dst_key,
-        size: src_info.size,
-        etag: src_info.etag,
-        sha256: src_info.sha256,
-        content_type: src_info.content_type,
-        asset_id,
-        drive_file_id,
-    })
+    .await
 }
 
 /// Deletes one or more objects from `bucket`, syncing `drive_files` if `bucket == "files"`,
@@ -1176,7 +1165,8 @@ pub async fn delete_objects(
         return Ok(vec![]);
     }
 
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     let rows = c
         .query(
             "DELETE FROM objects
@@ -1207,7 +1197,8 @@ pub async fn delete_objects(
         c.execute("DELETE FROM drive_files WHERE id = ANY($1)", &[&drive_ids])
             .await?;
     }
-    drop(c);
+    c.commit().await?;
+    drop(conn);
 
     gc_unreferenced_blobs(app, &candidate_hashes).await?;
     Ok(deleted_keys)

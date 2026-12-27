@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use tokio::sync::Semaphore;
 
 use super::blob_path;
-use crate::{ApiError, ApiResult, App, AppState, imaging, media, util};
+use crate::{ApiError, ApiResult, AppState, imaging, media, util};
 
 static THUMB_RENDER_SLOTS: Semaphore = Semaphore::const_new(3);
 
@@ -175,11 +175,6 @@ fn first_pdf_page(pdf: &std::path::Path) -> anyhow::Result<Vec<u8>> {
         "pdftoppm failed"
     );
     Ok(out.stdout)
-}
-
-/// Remove blobs (and their previews) that no row in `drive_files` OR `objects` references.
-pub(super) async fn collect_blobs(app: &App, hashes: &[String]) -> ApiResult<()> {
-    crate::storage::objects::gc_unreferenced_blobs(app, hashes).await
 }
 
 #[cfg(test)]

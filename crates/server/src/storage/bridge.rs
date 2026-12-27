@@ -6,42 +6,15 @@ use std::path::Path;
 
 use atlas_core::queue;
 use chrono::{DateTime, Utc};
-use tokio_postgres::Client;
+use tokio_postgres::Transaction;
 
 use crate::drive::mime_for;
-use crate::{ApiResult, App, util};
-
-/// Computes the canonical `files` bucket key for `(folder_id, name)`.
-pub async fn drive_key_for(c: &Client, folder_id: Option<i64>, name: &str) -> ApiResult<String> {
-    let clean_file = name.trim_matches('/').replace('/', "-");
-    let Some(fid) = folder_id else {
-        return Ok(clean_file);
-    };
-    let rows = c
-        .query(
-            "WITH RECURSIVE up AS (
-                 SELECT id, parent_id, name, 0 AS depth FROM drive_folders WHERE id = $1
-               UNION ALL
-                 SELECT f.id, f.parent_id, f.name, up.depth + 1
-                 FROM drive_folders f JOIN up ON f.id = up.parent_id
-             )
-             SELECT name FROM up ORDER BY depth DESC",
-            &[&fid],
-        )
-        .await?;
-    let mut parts: Vec<String> = rows
-        .iter()
-        .map(|r| r.get::<_, String>(0).trim_matches('/').replace('/', "-"))
-        .filter(|s| !s.is_empty())
-        .collect();
-    parts.push(clean_file);
-    Ok(parts.join("/"))
-}
+use crate::{ApiError, ApiResult, App, util};
 
 /// Ensures every folder component of `key` (`a/b/c.pdf` -> folders `a`, `b`) exists
 /// in `drive_folders`, and upserts the corresponding `drive_files` row, returning its `id`.
-pub async fn sync_files_object_to_drive(
-    app: &App,
+pub(super) async fn sync_files_object_to_drive(
+    c: &Transaction<'_>,
     key: &str,
     sha256: &str,
     size_bytes: i64,
@@ -56,7 +29,6 @@ pub async fn sync_files_object_to_drive(
         return Ok(None);
     };
 
-    let c = app.pool.get().await?;
     let mut parent_id: Option<i64> = None;
     for seg in folder_segs {
         let row = c
@@ -110,91 +82,100 @@ pub async fn sync_files_object_to_drive(
     };
 
     queue::requeue(
-        &c,
+        c.client(),
         queue::DRIVE_TEXT,
         "drive_file",
         &id.to_string(),
         queue::PRIORITY_INTERACTIVE,
     )
     .await?;
-    drop(c);
-    app.jobs_wake.notify_waiters();
     Ok(Some(id))
 }
 
-/// Syncs a `/v1/drive` mutation (upload/rename/move) into `objects` (`bucket = 'files'`).
-pub async fn sync_drive_file_to_objects(app: &App, drive_file_id: i64) -> ApiResult<()> {
-    let c = app.pool.get().await?;
-    let Some(r) = c
-        .query_opt(
-            "SELECT folder_id, name, hash, size_bytes, mime, modified_at, trashed_at
-               FROM drive_files WHERE id = $1",
-            &[&drive_file_id],
-        )
-        .await?
-    else {
-        c.execute(
-            "DELETE FROM objects WHERE bucket = 'files' AND drive_file_id = $1",
-            &[&drive_file_id],
-        )
-        .await?;
+/// Mirror one Drive mutation in its own transaction. Resolve shared ancestors
+/// once, then delete stale keys and upsert the new catalog rows in bulk.
+pub(crate) async fn resync_drive_ids(tx: &Transaction<'_>, file_ids: &[i64]) -> ApiResult<()> {
+    if file_ids.is_empty() {
         return Ok(());
-    };
-
-    let folder_id: Option<i64> = r.get(0);
-    let name: String = r.get(1);
-    let sha256: String = r.get(2);
-    let size_bytes: i64 = r.get(3);
-    let mime: Option<String> = r.get(4);
-    let modified_at: Option<DateTime<Utc>> = r.get(5);
-    let trashed_at: Option<DateTime<Utc>> = r.get(6);
-
-    let base_key = drive_key_for(&c, folder_id, &name).await?;
-    let key = if trashed_at.is_some() {
-        format!("{base_key}.trashed-{drive_file_id}")
-    } else {
-        base_key
-    };
-    let etag = format!("\"{}\"", &sha256[..sha256.len().min(32)]);
-    let content_type = mime.unwrap_or_else(|| mime_for(&name).to_string());
-    let updated = modified_at.unwrap_or_else(Utc::now);
-
-    c.execute(
-        "DELETE FROM objects WHERE bucket = 'files' AND drive_file_id = $1 AND key <> $2",
-        &[&drive_file_id, &key],
-    )
-    .await?;
-    c.execute(
-        "INSERT INTO objects (bucket, key, sha256, etag, size_bytes, content_type, drive_file_id, trashed_at, updated_at)
-         VALUES ('files', $1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (bucket, key) DO UPDATE
-           SET sha256 = EXCLUDED.sha256,
-               etag = EXCLUDED.etag,
-               size_bytes = EXCLUDED.size_bytes,
-               content_type = EXCLUDED.content_type,
-               drive_file_id = EXCLUDED.drive_file_id,
-               trashed_at = EXCLUDED.trashed_at,
-               updated_at = EXCLUDED.updated_at",
-        &[
-            &key,
-            &sha256,
-            &etag,
-            &size_bytes,
-            &content_type,
-            &drive_file_id,
-            &trashed_at,
-            &updated,
-        ],
-    )
-    .await?;
-    Ok(())
-}
-
-/// Re-syncs all `drive_files` rows in `files` bucket after bulk folder rename/move/trash/restore.
-pub async fn resync_drive_ids(app: &App, file_ids: &[i64]) -> ApiResult<()> {
-    for &id in file_ids {
-        sync_drive_file_to_objects(app, id).await?;
     }
+
+    // Use UNION over IDs instead of chasing a path per file. This terminates
+    // even on a malformed cycle. Only paths rooted at a real root are usable.
+    let rows = tx.query(
+        "WITH RECURSIVE wanted AS (
+             SELECT id, folder_id, name, trashed_at IS NOT NULL AS trashed
+               FROM drive_files WHERE id = ANY($1) ORDER BY id FOR UPDATE
+         ), ancestors AS (
+             SELECT id, parent_id, name FROM drive_folders
+              WHERE id IN (SELECT folder_id FROM wanted)
+           UNION
+             SELECT f.id, f.parent_id, f.name
+               FROM drive_folders f JOIN ancestors a ON f.id = a.parent_id
+         ), folders AS (
+             SELECT id, parent_id,
+                    coalesce(nullif(replace(trim(both '/' FROM name), '/', '-'), '') || '/', '') AS part
+               FROM ancestors
+         ), paths AS (
+             SELECT id, part AS prefix FROM folders WHERE parent_id IS NULL
+           UNION ALL
+             SELECT f.id, p.prefix || f.part FROM folders f JOIN paths p ON f.parent_id = p.id
+         )
+         SELECT w.id, w.name, w.trashed, CASE WHEN w.folder_id IS NULL THEN '' ELSE p.prefix END
+           FROM unnest($1::bigint[]) WITH ORDINALITY AS req(id, ord)
+           JOIN wanted w ON w.id = req.id LEFT JOIN paths p ON p.id = w.folder_id
+          ORDER BY req.ord",
+        &[&file_ids],
+    ).await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut ids = Vec::with_capacity(rows.len());
+    let mut keys = Vec::with_capacity(rows.len());
+    let mut mimes = Vec::with_capacity(rows.len());
+    for r in rows {
+        let id: i64 = r.get(0);
+        let name: &str = r.get(1);
+        let mut key = r
+            .get::<_, Option<String>>(3)
+            .ok_or(ApiError::Conflict("invalid Drive folder ancestry"))?;
+        key.push_str(&name.trim_matches('/').replace('/', "-"));
+        if r.get(2) {
+            key.push_str(&format!(".trashed-{id}"));
+        }
+        ids.push(id);
+        keys.push(key);
+        mimes.push(mime_for(name));
+    }
+
+    tx.execute(
+        "DELETE FROM objects o USING unnest($1::bigint[], $2::text[]) AS moved(id, key)
+          WHERE o.bucket = 'files' AND o.drive_file_id = moved.id AND o.key <> moved.key",
+        &[&ids, &keys],
+    )
+    .await?;
+
+    // Drive can have duplicate names, and distinct names can normalize to
+    // one key. Preserve the previous last-requested-file-wins rule and
+    // never update the same conflict target twice in one INSERT.
+    tx.execute(
+        r#"INSERT INTO objects (bucket, key, sha256, etag, size_bytes, content_type,
+                                 drive_file_id, trashed_at, updated_at)
+           SELECT DISTINCT ON (k.key) 'files', k.key, f.hash, '"' || left(f.hash, 32) || '"',
+                  f.size_bytes, coalesce(f.mime, k.mime), f.id, f.trashed_at, coalesce(f.modified_at, now())
+             FROM unnest($1::bigint[], $2::text[], $3::text[])
+                  WITH ORDINALITY AS k(id, key, mime, ord)
+             JOIN drive_files f ON f.id = k.id
+            ORDER BY k.key, k.ord DESC
+           ON CONFLICT (bucket, key) DO UPDATE
+             SET sha256 = EXCLUDED.sha256,
+                 etag = EXCLUDED.etag,
+                 size_bytes = EXCLUDED.size_bytes,
+                 content_type = EXCLUDED.content_type,
+                 drive_file_id = EXCLUDED.drive_file_id,
+                 trashed_at = EXCLUDED.trashed_at,
+                 updated_at = EXCLUDED.updated_at"#,
+        &[&ids, &keys, &mimes],
+    ).await?;
     Ok(())
 }
 

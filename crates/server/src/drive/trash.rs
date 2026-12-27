@@ -8,8 +8,8 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::blobs::collect_blobs;
 use super::{FILE_COLS, file_json};
+use crate::storage::objects::gc_unreferenced_blobs;
 use crate::{ApiResult, App, AppState, media};
 
 #[derive(Deserialize)]
@@ -40,15 +40,16 @@ pub(super) async fn put(
             "at most 5000 items per batch request",
         ));
     }
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     let n = c
         .execute(
             "UPDATE drive_files SET trashed_at = now() WHERE id = ANY($1)",
             &[&b.ids],
         )
         .await?;
-    drop(c);
-    crate::storage::bridge::resync_drive_ids(&app, &b.ids).await?;
+    crate::storage::bridge::resync_drive_ids(&c, &b.ids).await?;
+    c.commit().await?;
     Ok(Json(json!({ "updated": n })))
 }
 
@@ -61,15 +62,16 @@ pub(super) async fn restore(
             "at most 5000 items per batch request",
         ));
     }
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     let n = c
         .execute(
             "UPDATE drive_files SET trashed_at = NULL WHERE id = ANY($1)",
             &[&b.ids],
         )
         .await?;
-    drop(c);
-    crate::storage::bridge::resync_drive_ids(&app, &b.ids).await?;
+    crate::storage::bridge::resync_drive_ids(&c, &b.ids).await?;
+    c.commit().await?;
     Ok(Json(json!({ "updated": n })))
 }
 
@@ -121,7 +123,8 @@ async fn purge(app: &App, ids: &[i64]) -> ApiResult<u64> {
     if ids.is_empty() {
         return Ok(0);
     }
-    let c = app.pool.get().await?;
+    let mut conn = app.pool.get().await?;
+    let c = conn.transaction().await?;
     let hashes: Vec<String> = c
         .query(
             "SELECT DISTINCT hash FROM drive_files WHERE id = ANY($1)",
@@ -140,7 +143,8 @@ async fn purge(app: &App, ids: &[i64]) -> ApiResult<u64> {
     let n = c
         .execute("DELETE FROM drive_files WHERE id = ANY($1)", &[&ids])
         .await?;
-    drop(c);
-    collect_blobs(app, &hashes).await?;
+    c.commit().await?;
+    drop(conn);
+    gc_unreferenced_blobs(app, &hashes).await?;
     Ok(n)
 }

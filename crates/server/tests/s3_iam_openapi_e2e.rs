@@ -811,6 +811,7 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
             .any(|o| o.key == "Documents/Antraege/Familienversicherung-2026.pdf")
     );
 
+    check_drive_batch(&h).await;
     // 7. Unified `media` bucket <-> `assets` ingestion & `/v1/media/search`!
     let png_1x1: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
@@ -1016,4 +1017,135 @@ async fn check_bucket_pages(h: &TestHarness) {
             .unwrap();
         assert_eq!(res.status(), status);
     }
+}
+
+/// The same request can contain repeated IDs and different files that normalize
+/// to the same storage key. They still represent one catalog entry.
+async fn check_drive_batch(h: &TestHarness) {
+    let c = h.pool.get().await.unwrap();
+    let folder: i64 = c
+        .query_one(
+            "INSERT INTO drive_folders(name) VALUES ('before') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    c.execute(
+        "INSERT INTO drive_files (folder_id, name, hash, size_bytes)
+         SELECT $1, i || '.pdf', 'test', i FROM generate_series(1, 1200) i",
+        &[&folder],
+    )
+    .await
+    .unwrap();
+    let base = format!("{}/v1/drive", h.base_url);
+    let rename = |name| {
+        h.client
+            .patch(format!("{base}/folders/{folder}"))
+            .bearer_auth(&h.master_token)
+            .json(&serde_json::json!({"name": name}))
+    };
+    let start = std::time::Instant::now();
+    rename("after")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    eprintln!("Folder rename took {:?}", start.elapsed());
+    async fn count(c: &tokio_postgres::Client, prefix: &str) -> i64 {
+        c.query_one(
+            "SELECT COUNT(*) FROM objects WHERE bucket = 'files' AND key LIKE $1",
+            &[&prefix],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+    }
+    assert_eq!(count(&c, "after/%").await, 1200);
+    let duplicates = c
+        .query(
+            "INSERT INTO drive_files (folder_id, name, hash, size_bytes)
+         VALUES ($1,'a/b.pdf','hash-one',1), ($1,'a-b.pdf','hash-two',2)
+         RETURNING id",
+            &[&folder],
+        )
+        .await
+        .unwrap();
+    let first: i64 = duplicates[0].get(0);
+    let second: i64 = duplicates[1].get(0);
+    let batch = |action: &str, body: Value| {
+        h.client
+            .post(format!("{base}/{action}"))
+            .bearer_auth(&h.master_token)
+            .json(&body)
+    };
+    for ids in [[second, first, second], [second, first, first]] {
+        let body = serde_json::json!({"ids":ids});
+        for action in ["trash", "restore"] {
+            batch(action, body.clone())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert_eq!(
+                count(&c, "after/a-b.pdf.trashed-%").await,
+                if action == "trash" { 2 } else { 0 }
+            );
+        }
+        let row = c
+            .query_one(
+                "SELECT drive_file_id, content_type, trashed_at IS NULL FROM objects
+             WHERE bucket = 'files' AND key = 'after/a-b.pdf'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, i64>(0), ids[2]);
+        assert_eq!(row.get::<_, String>(1), "application/pdf");
+        assert!(row.get::<_, bool>(2));
+    }
+
+    // Reject a catalog write after stale keys would have been removed.
+    // The folder name and every prior key must survive the failed PATCH.
+    c.batch_execute(
+        "ALTER TABLE objects ADD CONSTRAINT reject_rename CHECK (key NOT LIKE 'rejected/%')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rename("rejected").send().await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(count(&c, "after/%").await, 1201);
+    let name: String = c
+        .query_one("SELECT name FROM drive_folders WHERE id = $1", &[&folder])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(name, "after");
+    c.batch_execute("ALTER TABLE objects DROP CONSTRAINT reject_rename")
+        .await
+        .unwrap();
+
+    let leaf: i64 = c
+        .query_one(
+            "WITH chain AS (
+          INSERT INTO drive_folders(id, name, parent_id)
+          SELECT 10000 + n, 'x', CASE WHEN n > 1 THEN 9999 + n END
+          FROM generate_series(1, 270) n RETURNING id)
+          SELECT max(id) FROM chain",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    batch("move", serde_json::json!({"files":[first], "to":leaf}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(count(&c, &format!("{}a-b.pdf", "x/".repeat(270))).await, 1);
 }
