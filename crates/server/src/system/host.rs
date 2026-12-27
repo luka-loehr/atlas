@@ -24,33 +24,31 @@ async fn output(program: &str, args: &[&str]) -> String {
 
 // ---------------------------------------------------------------- services ---
 
-const UNITS: &[(&str, &str)] = &[
-    ("atlas-server", "API and ingest workers"),
-    ("atlas-ml", "Embeddings and faces"),
+// Keep the two core services visible even if systemd is unavailable. The
+// standalone render and phone daemons are optional installations.
+const UNITS: &[(&str, &str, bool)] = &[
+    ("atlas-server", "API and ingest workers", true),
+    ("atlas-ml", "Embeddings and faces", true),
+    ("atlas-renderd", "GPU render queue", false),
+    ("atlas-phoned", "Phone automation", false),
 ];
 
-/// One screen's worth of "is Atlas healthy": the units, the database, the
-/// model worker, and what the job queue still has to do.
-pub async fn services(State(app): State<AppState>) -> ApiResult<Json<Value>> {
-    let props = "--property=ActiveState,SubState,ActiveEnterTimestamp,MemoryCurrent,NRestarts";
-    let args0 = ["show", UNITS[0].0, props];
-    let args1 = ["show", UNITS[1].0, props];
-    let (u0_show, u1_show, ml_health, vectors_len, c_res) = tokio::join!(
-        output("systemctl", &args0),
-        output("systemctl", &args1),
-        app.ml.health(),
-        app.ml.vectors.len(),
-        app.pool.get(),
-    );
-
+fn unit_status(report: &str) -> Vec<Value> {
     let mut units = Vec::with_capacity(UNITS.len());
-    for ((unit, role), show) in UNITS.iter().zip([u0_show, u1_show]) {
+    for &(unit, role, required) in UNITS {
+        let id = format!("Id={unit}.service");
+        let show = report
+            .split("\n\n")
+            .find(|block| block.lines().any(|line| line == id))
+            .unwrap_or_default();
         let property = |key: &str| {
             show.lines()
                 .find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
-                .unwrap_or("")
-                .to_string()
+                .unwrap_or_default()
         };
+        if !required && matches!(property("LoadState"), "" | "not-found") {
+            continue;
+        }
         units.push(json!({
             "unit": unit,
             "role": role,
@@ -61,6 +59,24 @@ pub async fn services(State(app): State<AppState>) -> ApiResult<Json<Value>> {
             "restarts": property("NRestarts").parse::<u64>().ok(),
         }));
     }
+    units
+}
+
+/// One screen's worth of "is Atlas healthy": the units, the database, the
+/// model worker, and what the job queue still has to do.
+pub async fn services(State(app): State<AppState>) -> ApiResult<Json<Value>> {
+    let mut args = vec![
+        "show",
+        "--property=Id,LoadState,ActiveState,SubState,ActiveEnterTimestamp,MemoryCurrent,NRestarts",
+    ];
+    args.extend(UNITS.iter().map(|u| u.0));
+    let (report, ml_health, vectors_len, c_res) = tokio::join!(
+        output("systemctl", &args),
+        app.ml.health(),
+        app.ml.vectors.len(),
+        app.pool.get(),
+    );
+    let units = unit_status(&report);
 
     let c = c_res?;
     let (ver_row, size_row, queue_rows, failed_rows) = tokio::try_join!(
@@ -300,7 +316,27 @@ pub async fn power(Path(action): Path<String>) -> ApiResult<Json<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_name;
+    use super::{safe_name, unit_status};
+
+    #[test]
+    fn report_identifies_installed_services_by_id_in_any_order() {
+        let units = unit_status(concat!(
+            "Id=atlas-phoned.service\nLoadState=not-found\nActiveState=inactive\n\n",
+            "ActiveState=failed\nId=atlas-renderd.service\nLoadState=loaded\nNRestarts=2\n\n",
+            "Id=atlas-server.service\nActiveState=active\nLoadState=loaded\nMemoryCurrent=100\n\n",
+            "Id=atlas-ml.service\nLoadState=loaded\nActiveState=active\n",
+        ));
+        assert_eq!(units.len(), 3);
+        assert_eq!(units[0]["memory"], 100);
+        assert_eq!(units[1]["unit"], "atlas-ml");
+        assert_eq!(units[2]["unit"], "atlas-renderd");
+        assert_eq!(units[2]["state"], "failed");
+        assert_eq!(units[2]["restarts"], 2);
+        let phone = unit_status("Id=atlas-phoned.service\nLoadState=loaded\nActiveState=active\n");
+        assert_eq!(phone[2]["unit"], "atlas-phoned");
+        assert_eq!(phone[2]["state"], "active");
+        assert_eq!(unit_status("").len(), 2);
+    }
 
     #[test]
     fn container_names_cannot_be_options_or_paths() {
