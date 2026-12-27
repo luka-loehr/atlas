@@ -1614,3 +1614,62 @@ async fn iam_keys_accounts_openapi_and_compat_flags() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn tailnet_proxy_keeps_other_origins_on_their_normal_route() {
+    async fn endpoint(label: &'static str) -> String {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let app = Router::new().fallback(move || async move { label });
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    let origin = endpoint("direct").await;
+    let ambient = endpoint("ambient").await;
+    let tailscale = endpoint("tailscale").await;
+    let request = |url: &str| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_atlas"));
+        cmd.arg("openapi")
+            .env_clear()
+            .env("HOME", "/nonexistent")
+            .env("ATLAS_TOKEN", "test-token")
+            .env("ATLAS_URL", url)
+            .env("HTTP_PROXY", &ambient)
+            .env("ATLAS_TAILSCALE_PROXY", &tailscale);
+        cmd
+    };
+
+    let out = request(&origin).output().await.unwrap();
+    assert_eq!(out.stdout, b"ambient");
+    let out = request(&origin)
+        .env("NO_PROXY", "127.0.0.1")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"direct");
+    let out = request(&origin)
+        .env("ATLAS_PROXY", "direct")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"direct");
+    let out = request("http://fixture.example.ts.net")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"tailscale");
+    let out = request("http://fixture.example.ts.net")
+        .env_remove("ATLAS_TAILSCALE_PROXY")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"ambient");
+    let out = request("http://fixture.example.ts.net")
+        .env("ATLAS_TAILSCALE_PROXY", "file:///tmp/invalid")
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ATLAS_TAILSCALE_PROXY"));
+}

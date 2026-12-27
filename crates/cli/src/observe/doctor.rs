@@ -1,10 +1,10 @@
 //! `atlas doctor`.
 
+use std::collections::HashMap;
 use std::process::exit;
 
-use crate::config::tailnet_host;
-use crate::ssh::{probe, ssh_capture, ssh_ok};
-use crate::web::{caddy_admin_ok, tunnel_active, wildcard_dns_ok};
+use crate::config::{dev_domain, tailnet_host};
+use crate::ssh::{probe, shq, ssh_capture};
 use crate::{DIM, GREEN, RED, RESET};
 
 #[derive(PartialEq)]
@@ -14,24 +14,79 @@ enum St {
     Fail,
 }
 
+// Only public dev servers require a configured Cloudflare tunnel and Caddy.
+fn public_dev_status(available: bool, configured: bool) -> St {
+    match (available, configured) {
+        (true, _) => St::Pass,
+        (false, true) => St::Fail,
+        (false, false) => St::Warn,
+    }
+}
+
+/// Runs all remote host preflight checks in a single SSH round trip instead of
+/// 11+ sequential SSH subprocesses.
+fn run_single_shot_remote_probe(domain: Option<&str>) -> Option<HashMap<String, String>> {
+    let dns_snippet = match domain {
+        Some(d) => {
+            let host = format!("atlas-doctor.{d}");
+            format!(
+                "if dig +short +time=1 +tries=1 {} 2>/dev/null | grep -q .; then echo dns=1; else echo dns=0; fi",
+                shq(&host)
+            )
+        }
+        None => "echo dns=skip".to_string(),
+    };
+
+    let script = format!(
+        "echo ssh=1\n\
+         if docker version >/dev/null 2>&1; then echo docker=1; else echo docker=0; fi\n\
+         used=$(df -P \"$HOME\" 2>/dev/null | awk 'NR==2{{gsub(/%/,\"\",$5); print $5}}')\n\
+         echo \"disk=${{used:-unknown}}\"\n\
+         if docker image inspect atlas-universal-builder atlas-universal-dev >/dev/null 2>&1; then echo builder=1; else echo builder=0; fi\n\
+         if docker image inspect atlas-universal-mobile >/dev/null 2>&1; then echo mobile=1; else echo mobile=0; fi\n\
+         if tailscale status >/dev/null 2>&1; then echo tailscale=1; else echo tailscale=0; fi\n\
+         if systemctl is-active --quiet cloudflared 2>/dev/null; then echo tunnel=1; else echo tunnel=0; fi\n\
+         if curl -sf --max-time 2 http://localhost:2019/config/ >/dev/null 2>&1; then echo caddy=1; else echo caddy=0; fi\n\
+         if test -f \"$HOME/atlas-secrets/cloudflare.env\"; then echo cfenv=1; else echo cfenv=0; fi\n\
+         {dns_snippet}\n\
+         if sudo -n true >/dev/null 2>&1; then echo sudo=1; else echo sudo=0; fi"
+    );
+
+    let out = ssh_capture(&script);
+    if out.trim().is_empty() {
+        return None;
+    }
+    let mut map = HashMap::new();
+    for line in out.lines() {
+        if let Some((k, v)) = line.trim().split_once('=') {
+            map.insert(k.to_string(), v.to_string());
+        }
+    }
+    (map.get("ssh").map(String::as_str) == Some("1")).then_some(map)
+}
+
 pub(crate) fn doctor() {
     let mut checks: Vec<(St, String, String)> = Vec::new();
     let mut add = |s: St, name: &str, detail: String| checks.push((s, name.to_string(), detail));
 
-    let reachable = probe();
+    let domain = dev_domain();
+    let direct_route = probe();
+    let remote = run_single_shot_remote_probe(domain);
+    let ssh = remote.is_some();
+
+    let reachable_route = direct_route.or(if ssh { Some("ssh") } else { None });
     add(
-        if reachable.is_some() {
+        if reachable_route.is_some() {
             St::Pass
         } else {
             St::Fail
         },
         "atlas reachable",
-        reachable
+        reachable_route
             .map(|r| format!("via {r}"))
             .unwrap_or_else(|| "down".into()),
     );
 
-    let ssh = ssh_ok("true");
     add(
         if ssh { St::Pass } else { St::Fail },
         "ssh works",
@@ -42,7 +97,14 @@ pub(crate) fn doctor() {
         },
     );
 
-    let docker = ssh_ok("docker version >/dev/null 2>&1");
+    let flag = |key: &str| -> bool {
+        remote
+            .as_ref()
+            .and_then(|m| m.get(key))
+            .is_some_and(|v| v == "1")
+    };
+
+    let docker = flag("docker");
     add(
         if docker { St::Pass } else { St::Fail },
         "docker",
@@ -53,25 +115,24 @@ pub(crate) fn doctor() {
         },
     );
 
-    let used = ssh_capture("df -P \"$HOME\" | awk 'NR==2{print $5}'")
-        .trim()
-        .trim_end_matches('%')
-        .to_string();
-    let usage: u32 = used.parse().unwrap_or(0);
+    let usage = remote
+        .as_ref()
+        .and_then(|m| m.get("disk"))
+        .and_then(|s| s.parse::<u32>().ok());
     add(
-        if usage >= 85 {
-            St::Fail
-        } else if usage >= 75 {
-            St::Warn
-        } else {
-            St::Pass
+        match usage {
+            None | Some(85..) => St::Fail,
+            Some(75..) => St::Warn,
+            Some(_) => St::Pass,
         },
         "disk free",
-        format!("{usage}% used (guard at 85%)"),
+        usage.map_or_else(
+            || "disk usage unavailable".to_string(),
+            |used| format!("{used}% used (guard at 85%)"),
+        ),
     );
 
-    let builder =
-        ssh_ok("docker image inspect atlas-universal-builder atlas-universal-dev >/dev/null 2>&1");
+    let builder = flag("builder");
     add(
         if builder { St::Pass } else { St::Warn },
         "builder images",
@@ -82,7 +143,7 @@ pub(crate) fn doctor() {
         },
     );
 
-    let mobile = ssh_ok("docker image inspect atlas-universal-mobile >/dev/null 2>&1");
+    let mobile = flag("mobile");
     add(
         if mobile { St::Pass } else { St::Warn },
         "mobile image",
@@ -93,7 +154,7 @@ pub(crate) fn doctor() {
         },
     );
 
-    let ts = ssh_ok("tailscale status >/dev/null 2>&1") && tailnet_host().is_some();
+    let ts = flag("tailscale") && tailnet_host().is_some();
     add(
         if ts { St::Pass } else { St::Warn },
         "tailscale",
@@ -104,9 +165,9 @@ pub(crate) fn doctor() {
         },
     );
 
-    let tun = tunnel_active();
+    let tun = flag("tunnel");
     add(
-        if tun { St::Pass } else { St::Fail },
+        public_dev_status(tun, domain.is_some()),
         "cloudflared tunnel",
         if tun {
             "active".into()
@@ -115,9 +176,9 @@ pub(crate) fn doctor() {
         },
     );
 
-    let caddy = caddy_admin_ok();
+    let caddy = flag("caddy");
     add(
-        if caddy { St::Pass } else { St::Fail },
+        public_dev_status(caddy, domain.is_some()),
         "Caddy admin",
         if caddy {
             "reachable".into()
@@ -126,7 +187,7 @@ pub(crate) fn doctor() {
         },
     );
 
-    let cfenv = ssh_ok("test -f \"$HOME/atlas-secrets/cloudflare.env\"");
+    let cfenv = flag("cfenv");
     add(
         if cfenv { St::Pass } else { St::Warn },
         "cloudflare.env",
@@ -137,16 +198,16 @@ pub(crate) fn doctor() {
         },
     );
 
-    match crate::config::dev_domain() {
-        Some(domain) => {
-            let dns = wildcard_dns_ok(domain);
+    match domain {
+        Some(d) => {
+            let dns = flag("dns");
             add(
                 if dns { St::Pass } else { St::Warn },
                 "wildcard DNS",
                 if dns {
-                    format!("*.{domain} resolves")
+                    format!("*.{d} resolves")
                 } else {
-                    format!("*.{domain} unresolved")
+                    format!("*.{d} unresolved")
                 },
             );
         }
@@ -157,7 +218,7 @@ pub(crate) fn doctor() {
         ),
     }
 
-    let sudo = ssh_ok("sudo -n true");
+    let sudo = flag("sudo");
     add(
         if sudo { St::Pass } else { St::Fail },
         "passwordless sudo",
@@ -187,5 +248,18 @@ pub(crate) fn doctor() {
     }
     if fail > 0 {
         exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_proxy_checks_are_required_only_for_public_dev() {
+        assert!(public_dev_status(false, false) == St::Warn);
+        assert!(public_dev_status(false, true) == St::Fail);
+        assert!(public_dev_status(true, true) == St::Pass);
+        assert!(public_dev_status(true, false) == St::Pass);
     }
 }

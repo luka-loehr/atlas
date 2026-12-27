@@ -1,6 +1,8 @@
 //! Async HTTP + AWS SigV4 S3 client for the Atlas API.
 
 use std::collections::BTreeMap;
+use std::env;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +12,7 @@ use atlas_common::s3::{EMPTY_SHA256, sign_request_headers};
 use atlas_common::validate::uri_encode;
 use chrono::Utc;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RANGE};
-use reqwest::{Client, Method, RequestBuilder, Response};
+use reqwest::{Client, Method, Proxy, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -50,11 +52,37 @@ impl AtlasClient {
     }
 
     pub fn from_config(cfg: ResolvedConfig) -> Result<Self> {
-        let http = Client::builder()
+        let mut builder = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .user_agent(format!("atlas-cli/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .context("failed to build HTTP client")?;
+            .user_agent(format!("atlas-cli/{}", env!("CARGO_PKG_VERSION")));
+
+        if let Ok(explicit) = env::var("ATLAS_PROXY") {
+            let trimmed = explicit.trim();
+            if matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "none" | "direct" | "off"
+            ) {
+                builder = builder.no_proxy();
+            } else if !trimmed.is_empty() {
+                builder = builder
+                    .no_proxy()
+                    .proxy(Proxy::all(trimmed).context("invalid ATLAS_PROXY URL")?);
+            }
+        } else if Url::parse(&cfg.url)?
+            .host_str()
+            .is_some_and(is_tailnet_host)
+            && let Some(ts_proxy) = userspace_tailscale_proxy()?
+        {
+            // Installing any custom proxy disables reqwest's system proxy chain,
+            // even when the callback returns None. Only opt in for a tailnet origin.
+            builder = builder.proxy(Proxy::custom(move |url| {
+                url.host_str()
+                    .filter(|host| is_tailnet_host(host))
+                    .map(|_| ts_proxy.clone())
+            }));
+        }
+
+        let http = builder.build().context("failed to build HTTP client")?;
         Ok(Self { http, cfg })
     }
 
@@ -619,6 +647,56 @@ pub fn parse_xml_tag(xml: &str, tag: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Returns `true` for Tailscale MagicDNS (`*.ts.net`), Tailscale IPv4 CGNAT
+/// (`100.64.0.0/10`), and Tailscale IPv6 ULA (`fd7a:115c:a1e0::/48`) hosts.
+pub fn is_tailnet_host(raw_host: &str) -> bool {
+    let host = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if host.is_empty() {
+        return false;
+    }
+    if host.to_ascii_lowercase().ends_with(".ts.net") {
+        return true;
+    }
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        let octets = v4.octets();
+        return octets[0] == 100 && (64..=127).contains(&octets[1]);
+    }
+    if let Ok(v6) = host.parse::<Ipv6Addr>() {
+        let segs = v6.segments();
+        return segs[0] == 0xfd7a && segs[1] == 0x115c && segs[2] == 0xa1e0;
+    }
+    false
+}
+
+/// A userspace proxy must be configured explicitly. A listening local port
+/// alone does not establish that the service belongs to the tailnet client.
+fn userspace_tailscale_proxy() -> Result<Option<Url>> {
+    let Ok(raw) = env::var("ATLAS_TAILSCALE_PROXY") else {
+        return Ok(None);
+    };
+    let value = raw.trim();
+    if matches!(
+        value.to_ascii_lowercase().as_str(),
+        "" | "none" | "off" | "0"
+    ) {
+        return Ok(None);
+    }
+    let url = if value.contains("://") {
+        Url::parse(value)
+    } else {
+        Url::parse(&format!("http://{value}"))
+    }
+    .context("invalid ATLAS_TAILSCALE_PROXY URL")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        bail!("ATLAS_TAILSCALE_PROXY requires an HTTP or HTTPS proxy");
+    }
+    Ok(Some(url))
+}
+
 /// Streaming SHA-256 of a local file without loading it into memory.
 pub async fn hash_file_sha256(path: &Path) -> Result<(String, u64)> {
     let mut file = File::open(path)
@@ -669,5 +747,20 @@ mod tests {
             ),
             "not found"
         );
+    }
+
+    #[test]
+    fn identifies_tailnet_hosts_precisely() {
+        assert!(is_tailnet_host("atlas.example-tailnet.ts.net"));
+        assert!(is_tailnet_host("ATLAS.EXAMPLE.TS.NET."));
+        assert!(is_tailnet_host("100.64.0.1"));
+        assert!(is_tailnet_host("100.100.100.100"));
+        assert!(is_tailnet_host("100.127.255.254"));
+        assert!(is_tailnet_host("[fd7a:115c:a1e0::1]"));
+        assert!(!is_tailnet_host("100.63.255.255"));
+        assert!(!is_tailnet_host("100.128.0.1"));
+        assert!(!is_tailnet_host("127.0.0.1"));
+        assert!(!is_tailnet_host("storage.cloudflare.com"));
+        assert!(!is_tailnet_host("fake-ts.net"));
     }
 }
