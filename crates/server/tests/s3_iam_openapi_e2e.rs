@@ -866,6 +866,7 @@ async fn full_v060_iam_s3_buckets_multipart_presign_and_sync_suite() {
         .await
         .unwrap();
     assert_eq!(got_photo.as_ref(), png_1x1);
+    check_original_verification(&h, &asset_id, png_1x1).await;
 
     // 8. Regression guard: traversal uploadId (`../blobs`) on AbortMultipartUpload must 404 and leave blobs intact!
     let abort_trav = h
@@ -1188,4 +1189,54 @@ async fn check_drive_batch(h: &TestHarness) {
         .error_for_status()
         .unwrap();
     assert_eq!(count(&c, &format!("{}a-b.pdf", "x/".repeat(270))).await, 1);
+}
+
+async fn check_original_verification(h: &TestHarness, id: &str, original: &[u8]) {
+    use serde_json::json;
+    let check = |body: Value| {
+        h.client
+            .post(format!("{}/v1/assets/exists", h.base_url))
+            .bearer_auth(&h.master_token)
+            .json(&body)
+            .send()
+    };
+    let strict = || check(json!({"hashes": [id, id, "absent"], "verify_originals": true}));
+    let catalog = || check(json!({"hashes": [id]}));
+    let yes = json!({"have": [id], "verified_originals": true});
+    let no = json!({"have": [], "verified_originals": true});
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), yes);
+    assert_eq!(
+        check(json!({"hashes": vec![id; 201], "verify_originals": true}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let c = h.pool.get().await.unwrap();
+    let path: String = c
+        .query_one("SELECT orig_path FROM assets WHERE id = $1", &[&id])
+        .await
+        .unwrap()
+        .get(0);
+    // A rewritten original may still have the same size and catalog ID.
+    let mut changed = original.to_vec();
+    changed[0] ^= 1;
+    std::fs::write(&path, changed).unwrap();
+    assert_eq!(
+        catalog().await.unwrap().json::<Value>().await.unwrap(),
+        json!({"have": [id]})
+    );
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), no);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), no);
+    std::fs::write(&path, original).unwrap();
+    c.execute("UPDATE assets SET trashed_at = now() WHERE id = $1", &[&id])
+        .await
+        .unwrap();
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), no);
+    c.execute("UPDATE assets SET trashed_at = NULL WHERE id = $1", &[&id])
+        .await
+        .unwrap();
+    assert_eq!(strict().await.unwrap().json::<Value>().await.unwrap(), yes);
 }

@@ -1,6 +1,9 @@
 //! Adding to the library: which content it already has, and the upload
 //! itself.
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use atlas_core::queue;
 use axum::Json;
 use axum::body::Body;
@@ -9,6 +12,9 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
+use tokio::sync::Semaphore;
 
 use crate::upload::{Received, check_claimed_hash, header_time, receive};
 use crate::{ApiResult, App, AppState, util};
@@ -16,11 +22,24 @@ use crate::{ApiResult, App, AppState, util};
 #[derive(Deserialize)]
 pub struct Hashes {
     hashes: Vec<String>,
+    #[serde(default)]
+    verify_originals: bool,
 }
 
-/// Which of these content hashes the library already has, so a client only
-/// uploads what is new. Bounded to 10,000 hashes per call.
+/// The default checks the catalog for upload deduplication. Before freeing
+/// device space, opt into hashing the bytes of each requested live original.
 pub async fn exists(State(app): State<AppState>, Json(b): Json<Hashes>) -> ApiResult<Json<Value>> {
+    if b.verify_originals {
+        if b.hashes.len() > 200 {
+            return Err(crate::ApiError::BadRequest(
+                "at most 200 originals per verification",
+            ));
+        }
+        let have = verified_originals(&app, &b.hashes).await?;
+        // Clients require this explicit marker: old servers ignore the new
+        // request field and only answer with catalog membership.
+        return Ok(Json(json!({ "have": have, "verified_originals": true })));
+    }
     if b.hashes.len() > 10_000 {
         return Err(crate::ApiError::BadRequest(
             "at most 10000 hashes per request",
@@ -34,6 +53,77 @@ pub async fn exists(State(app): State<AppState>, Json(b): Json<Hashes>) -> ApiRe
         .map(|r| r.get(0))
         .collect();
     Ok(Json(json!({ "have": have })))
+}
+
+// Keep cleanup I/O bounded across callers, even for long videos. Each
+// request hashes one file at a time without occupying a database client.
+static VERIFY_READERS: Semaphore = Semaphore::const_new(2);
+
+async fn verified_originals(app: &App, ids: &[String]) -> ApiResult<Vec<String>> {
+    const LIVE: &str = "SELECT id, orig_path FROM assets WHERE id = ANY($1) AND trashed_at IS NULL";
+    let rows = app.pool.get().await?.query(LIVE, &[&ids]).await?;
+    let mut verified = HashMap::new();
+    let mut buffer = vec![0; 256 * 1024];
+    for row in rows {
+        let id: String = row.get(0);
+        let path: String = row.get(1);
+        let Ok(_permit) = VERIFY_READERS.acquire().await else {
+            break;
+        };
+        if let Some(version) =
+            verify_original(&app.cfg.photos_dir, Path::new(&path), &id, &mut buffer).await
+        {
+            verified.insert(id, (path, version));
+        }
+    }
+    if verified.is_empty() {
+        return Ok(vec![]);
+    }
+
+    // Large batches take time. Exclude anything moved, trashed, rewritten
+    // or deleted since its check at the start of this request.
+    let rows = app.pool.get().await?.query(LIVE, &[&ids]).await?;
+    let mut have = Vec::new();
+    for row in rows {
+        let id: &str = row.get(0);
+        if let Some((path, version)) = verified.get(id)
+            && row.get::<_, &str>(1) == path
+            && let Ok(current) = tokio::fs::metadata(path).await
+            && current.is_file()
+            && current.len() == version.len()
+            && current
+                .modified()
+                .is_ok_and(|m| Some(m) == version.modified().ok())
+        {
+            have.push(id.to_string());
+        }
+    }
+    Ok(have)
+}
+
+async fn verify_original(
+    root: &Path,
+    path: &Path,
+    id: &str,
+    buffer: &mut [u8],
+) -> Option<std::fs::Metadata> {
+    let path = util::confine(root, path).await?;
+    if !tokio::fs::metadata(&path).await.ok()?.is_file() {
+        return None;
+    }
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let version = file.metadata().await.ok()?;
+    let mut remaining = version.len();
+    let mut hasher = Sha256::new();
+    loop {
+        let bytes = file.read(buffer).await.ok()?;
+        if bytes == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(bytes as u64)?;
+        hasher.update(&buffer[..bytes]);
+    }
+    (remaining == 0 && util::hex(&hasher.finalize()) == id).then_some(version)
 }
 
 /// PUT /v1/assets — the raw file as the body.

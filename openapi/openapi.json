@@ -1417,9 +1417,76 @@
     "/v1/assets/exists": {
       "post": {
         "operationId": "checkAssetsExist",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "if": {
+                  "properties": {
+                    "verify_originals": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "verify_originals"
+                  ]
+                },
+                "properties": {
+                  "hashes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 10000,
+                    "type": "array"
+                  },
+                  "verify_originals": {
+                    "default": false,
+                    "description": "Recompute SHA-256 from the original files and exclude trash. Maximum 200 hashes in this mode.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "hashes"
+                ],
+                "then": {
+                  "properties": {
+                    "hashes": {
+                      "maxItems": 200
+                    }
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
-            "description": "Existing hash subset"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "have": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "verified_originals": {
+                      "const": true,
+                      "description": "Only present after verification. Require true and membership in have before freeing local space.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "have"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Matching content hashes"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1431,7 +1498,7 @@
             "$ref": "#/components/responses/RateLimited"
           }
         },
-        "summary": "Check which SHA-256 content hashes already exist (max 10,000)",
+        "summary": "Check catalog membership for uploads or verify live originals for device cleanup",
         "tags": [
           "Photos"
         ]

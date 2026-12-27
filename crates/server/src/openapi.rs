@@ -134,6 +134,45 @@ fn op(tag: &str, operation_id: &str, summary: &str, ok_desc: &str) -> Value {
     })
 }
 
+fn check_assets_exist() -> Value {
+    let mut operation = op(
+        "Photos",
+        "checkAssetsExist",
+        "Check catalog membership for uploads or verify live originals for device cleanup",
+        "Matching content hashes",
+    );
+    operation["requestBody"] = json!({
+        "required": true,
+        "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["hashes"],
+            "properties": {
+                "hashes": { "type": "array", "maxItems": 10000, "items": { "type": "string" } },
+                "verify_originals": {
+                    "type": "boolean", "default": false,
+                    "description": "Recompute SHA-256 from the original files and exclude trash. Maximum 200 hashes in this mode."
+                }
+            },
+            "if": { "required": ["verify_originals"], "properties": { "verify_originals": { "const": true } } },
+            "then": { "properties": { "hashes": { "maxItems": 200 } } }
+        } } }
+    });
+    operation["responses"]["200"]["content"] = json!({
+        "application/json": { "schema": {
+            "type": "object",
+            "required": ["have"],
+            "properties": {
+                "have": { "type": "array", "items": { "type": "string" } },
+                "verified_originals": {
+                    "type": "boolean", "const": true,
+                    "description": "Only present after verification. Require true and membership in have before freeing local space."
+                }
+            }
+        } }
+    });
+    operation
+}
+
 pub fn spec() -> Value {
     json!({
         "openapi": "3.1.0",
@@ -283,7 +322,7 @@ pub fn spec() -> Value {
             "/v1/timeline": { "get": op("Photos", "getTimelineIndex", "Monthly timeline index with counts and validators", "Timeline index") },
             "/v1/timeline/{bucket}": { "get": op("Photos", "getTimelineMonth", "Columnar asset list for a month (`YYYY-MM` or `undated`)", "Columnar assets") },
             "/v1/assets": { "put": op("Photos", "uploadAsset", "Streaming content-addressed photo/video upload (synced into `media` bucket)", "Upload result") },
-            "/v1/assets/exists": { "post": op("Photos", "checkAssetsExist", "Check which SHA-256 content hashes already exist (max 10,000)", "Existing hash subset") },
+            "/v1/assets/exists": { "post": check_assets_exist() },
             "/v1/assets/favorite": { "post": op("Photos", "setAssetsFavorite", "Mark or unmark assets as favorites", "Updated count") },
             "/v1/assets/archive": { "post": op("Photos", "setAssetsArchived", "Archive or unarchive assets", "Updated count") },
             "/v1/assets/lock": { "post": op("Photos", "setAssetsLocked", "Move assets into or out of the locked view", "Updated count") },
