@@ -244,13 +244,30 @@ var url=${scriptJson(`/s/${id}/status`)};
 var f0=document.getElementById("fill");if(f0.dataset.w)f0.style.width=f0.dataset.w+"%";
 function eta(e,p){if(p)return "Paused, continues when the sender’s server is back";if(e==null)return "Working out the time left…";if(e<45)return "Less than a minute left";var m=Math.round(e/60);if(m<60)return "About "+m+" minute"+(m===1?"":"s")+" left";var h=Math.floor(m/60),r=m%60;return "About "+h+" h"+(r?" "+r+" min":"")+" left";}
 function size(n){return n<1e6?Math.max(1,Math.round(n/1e3))+" KB":n<1e9?(n/1e6).toFixed(n<1e7?1:0)+" MB":(n/1e9).toFixed(1)+" GB";}
-function tick(){fetch(url,{cache:"no-store"}).then(function(r){return r.json();}).then(function(s){
-if(s.ready){location.reload();return;}
-if(s.gone){location.reload();return;}
-var track=document.getElementById("track"),fill=document.getElementById("fill");
-if(s.total>0){track.className="track";fill.style.width=Math.min(100,100*s.done/s.total).toFixed(1)+"%";document.getElementById("bytes").textContent=size(s.done)+" of "+size(s.total);}
-document.getElementById("eta").textContent=eta(s.eta_s,s.paused);
-}).catch(function(){}).finally(function(){setTimeout(tick,3000);});}
+var polls=0, failures=0, idle=0, previous="";
+async function tick(){
+  if(document.hidden){setTimeout(tick,15000);return;}
+  polls++;
+  try {
+    var r=await fetch(url,{cache:"no-store"});
+    if(r.status===404||r.status===410){location.reload();return;}
+    if(!r.ok)throw Error();
+    var s=await r.json();
+    if(s.ready||s.gone){location.reload();return;}
+    var track=document.getElementById("track"),fill=document.getElementById("fill");
+    if(s.total>0){track.className="track";fill.style.width=Math.min(100,100*s.done/s.total).toFixed(1)+"%";document.getElementById("bytes").textContent=size(s.done)+" of "+size(s.total);}
+    document.getElementById("eta").textContent=eta(s.eta_s,s.paused);
+    var current=s.done+"/"+s.total;
+    idle=current===previous?idle+1:0;
+    previous=current;
+    failures=0;
+  }catch(e){failures++;}
+  if(polls>=1200||failures>=5){
+    document.getElementById("eta").textContent="Refresh to check upload progress.";
+    return;
+  }
+  setTimeout(tick,failures?Math.min(60000,5000*Math.pow(2,failures)):idle>=5?30000:5000);
+}
 setTimeout(tick,3000);
 })();
 </script>`,

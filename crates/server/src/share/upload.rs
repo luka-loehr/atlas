@@ -189,23 +189,43 @@ async fn upload(app: &AppState, id: &str) -> Result<()> {
         );
         async move {
             let mut speed = Speed::default();
-            let mut tick = 0u32;
+            let mut tick = 0u64;
+            let mut last = (0, 0);
+            let mut last_tick = 0;
+            let mut reports = 0;
+            let mut failures = 0;
             while reporting.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let (d, t) = (done.load(Ordering::Relaxed), total.load(Ordering::Relaxed));
                 let _ = set_progress(&app, &id, d, t).await;
                 let eta = speed.eta(d, t);
                 tick += 1;
-                // the recipient's page: every 5 s is plenty, and cheap
+                // Keep local progress independent of optional paid updates.
+                // A slow part can take over a minute. Keep the recipient's
+                // pause indicator accurate without writing every five seconds.
                 if !live
                     && tick.is_multiple_of(5)
+                    && reports < 2400
+                    && failures < 3
+                    && (last != (d, t) || tick - last_tick >= 45)
+                    && reporting.load(Ordering::Relaxed)
+                    && chrono::Utc::now().timestamp() < expires
                     && let Some(remote) = Remote::new(&app)
                 {
                     let mut body = progress_base.clone();
                     body["done_bytes"] = json!(d.max(0));
                     body["total_bytes"] = json!(t.max(d).max(0));
                     body["eta_s"] = json!(eta);
-                    let _ = remote.progress(&id, &body).await;
+                    reports += 1;
+                    match remote.progress(&id, &body).await {
+                        Ok(()) => {
+                            last = (d, t);
+                            last_tick = tick;
+                            failures = 0;
+                        }
+                        Err(e) if e.is::<super::remote::StopRetry>() => failures = 3,
+                        Err(_) => failures += 1,
+                    }
                 }
             }
         }
@@ -456,7 +476,7 @@ where
     loop {
         match op().await {
             Ok(v) => return Ok(v),
-            Err(e) if attempt < 2 => {
+            Err(e) if attempt < 2 && !e.is::<super::remote::StopRetry>() => {
                 attempt += 1;
                 tracing::debug!("share upload retry {attempt}: {e:#}");
                 tokio::time::sleep(Duration::from_secs(3 * attempt)).await;

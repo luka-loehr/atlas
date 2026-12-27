@@ -16,7 +16,7 @@
 | [`crates/cli/`](../crates/cli/) | `atlas`, the standalone CLI (`auth`, `buckets`, `files`, `photos`, `keys`, `accounts`, `openapi`) plus homelab ops (`boot`, `shutdown`, `status`, `deploy`, `connect`, `build`, `dev`, `secrets`). Full table in its [README](../crates/cli/README.md) |
 | [`app/`](../app/) | **Atlas**, the native SwiftUI app (one codebase for iOS, iPadOS, and macOS): library, albums, people, places, files, S3 buckets, server telemetry, and search with speech/scene snippet context |
 | [`openapi/`](../openapi/) | Code-generated [OpenAPI 3.1 schema](../openapi/openapi.json), served live at `/openapi.json` and verified in CI |
-| [`share/`](../share/) | `atlas-share`: the optional Cloudflare Worker + R2 bucket behind share links. `atlas-server` uploads a link's files with hard daily spend caps (`<$10/mo` ceiling), the Worker serves the page; every link expires within 7 days |
+| [`share/`](../share/) | `atlas-share`: the optional Cloudflare Worker + R2 bucket behind share links. `atlas-server` uploads a link's files with [daily request and byte limits](../share/README.md#usage-limits), the Worker serves the page; every link expires within 7 days |
 | [`db/`](../db/) | Postgres 17 + `pgvector` + `pg_trgm` in Docker, and the schema migrations |
 | [`builder/`](../builder/) | The images `atlas build` / `atlas dev` run in: one [universal Dockerfile](../builder/universal/Dockerfile) with three targets (`build`, `dev`, `mobile`), base-pinned |
 | [`proxy/`](../proxy/) | Base configs for the dev-subdomain proxy (host Caddy + named Cloudflare Tunnel) behind `atlas dev --public` URLs; installed by [`scripts/proxy/`](../scripts/proxy/) |

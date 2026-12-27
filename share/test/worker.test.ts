@@ -213,6 +213,9 @@ describe("public", () => {
     const now = Math.floor(Date.now() / 1000);
     await bucket.put(`s/${ID}/share.json`, JSON.stringify({ ...manifest(), password_hash: null, expires_at: now - 1, created_at: now - 100 }));
     expect((await call(`/s/${ID}`)).status).toBe(410);
+    const expiredStatus = await call(`/s/${ID}/status`);
+    expect(expiredStatus.status).toBe(410);
+    expect(await expiredStatus.json()).toEqual({ gone: true });
     expect((await call(`/s/${ID}/f/t/${A1}`)).status).toBe(404);
   });
 

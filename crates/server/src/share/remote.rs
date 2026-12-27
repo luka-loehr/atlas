@@ -1,10 +1,11 @@
 //! atlas-share's admin API: what the Worker stores and serves.
 
-use std::path::Path;
-use std::sync::Mutex;
+use std::fs::{self, File};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -17,17 +18,8 @@ use crate::App;
 const SINGLE_MAX: u64 = 16 << 20;
 const PART: usize = 16 << 20;
 
-/// Hard software-enforced daily caps for Cloudflare R2 + Worker calls so even a
-/// runaway retry loop can never exceed a $10/month ceiling across Class A ops
-/// ($4.50/1M), Class B ops ($0.36/1M), storage ($0.015/GB-mo, 7-day expiry),
-/// and Workers requests ($0.30/1M).
-///
-/// Worst-case 31-day saturation (ignoring free tiers):
-/// - 25,000 Class A/day = 775k/mo  <= $3.49/mo ($0.00 inside 1M free tier)
-/// - 200,000 Class B/day = 6.2M/mo <= $2.23/mo ($0.00 inside 10M free tier)
-/// - 10 GiB/day * 7d = 70 GiB max  <= $1.05/mo ($0.90 after 10 GB free tier)
-///
-/// Total worst-case <= $6.77/mo (strictly below $10/mo hard cap).
+// Atlas admin requests per UTC day. Public traffic and R2 fan-out are
+// independent, so these limits cannot guarantee an account spending ceiling.
 const MAX_CLASS_A_PER_DAY: u64 = 25_000;
 const MAX_CLASS_B_PER_DAY: u64 = 200_000;
 const MAX_UPLOAD_BYTES_PER_DAY: u64 = 10 << 30;
@@ -38,6 +30,7 @@ enum OpKind {
     ClassB,
 }
 
+#[derive(Deserialize, serde::Serialize)]
 struct DailyBudget {
     day: u64,
     class_a: u64,
@@ -56,7 +49,10 @@ impl DailyBudget {
     }
 
     fn consume(&mut self, day: u64, kind: OpKind, bytes: u64) -> Result<()> {
-        if self.day != day {
+        if self.day > day {
+            bail!("share budget clock moved backwards");
+        }
+        if self.day < day {
             self.day = day;
             self.class_a = 0;
             self.class_b = 0;
@@ -66,12 +62,12 @@ impl DailyBudget {
             OpKind::ClassA => {
                 if self.class_a >= MAX_CLASS_A_PER_DAY {
                     bail!(
-                        "atlas-share daily Class A budget cap reached ({MAX_CLASS_A_PER_DAY}/day; $10/mo hard spend limit)"
+                        "atlas-share daily Class A budget cap reached ({MAX_CLASS_A_PER_DAY}/day)"
                     );
                 }
                 if self.upload_bytes.saturating_add(bytes) > MAX_UPLOAD_BYTES_PER_DAY {
                     bail!(
-                        "atlas-share daily upload byte cap reached ({} GiB/day; $10/mo hard spend limit)",
+                        "atlas-share daily upload byte cap reached ({} GiB/day)",
                         MAX_UPLOAD_BYTES_PER_DAY >> 30
                     );
                 }
@@ -81,7 +77,7 @@ impl DailyBudget {
             OpKind::ClassB => {
                 if self.class_b >= MAX_CLASS_B_PER_DAY {
                     bail!(
-                        "atlas-share daily Class B budget cap reached ({MAX_CLASS_B_PER_DAY}/day; $10/mo hard spend limit)"
+                        "atlas-share daily Class B budget cap reached ({MAX_CLASS_B_PER_DAY}/day)"
                     );
                 }
                 self.class_b += 1;
@@ -91,7 +87,55 @@ impl DailyBudget {
     }
 }
 
-static SHARE_BUDGET: Mutex<DailyBudget> = Mutex::new(DailyBudget::new());
+// The lock inode stays put while the ledger is atomically replaced. Reserve
+// before sending, including failed attempts. A damaged ledger fails closed.
+fn reserve(root: &Path, day: u64, kind: OpKind, bytes: u64) -> Result<()> {
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(".share-budget.lock"))?;
+    lock.lock()?;
+    let path = root.join(".share-budget.json");
+    let mut budget: DailyBudget = match fs::read(&path) {
+        Ok(data) => serde_json::from_slice(&data)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DailyBudget::new(),
+        Err(e) => return Err(e.into()),
+    };
+    budget.consume(day, kind, bytes)?;
+    let tmp = root.join(".share-budget.tmp");
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)?;
+    serde_json::to_writer(&file, &budget)?;
+    file.sync_all()?;
+    fs::rename(tmp, path)?;
+    File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(super) struct StopRetry;
+
+impl std::fmt::Display for StopRetry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("share request stopped")
+    }
+}
+
+fn status_error(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
+    let e = anyhow!(
+        "atlas-share answered {status}: {}",
+        body.chars().take(200).collect::<String>()
+    );
+    if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+        e
+    } else {
+        e.context(StopRetry)
+    }
+}
 
 fn utc_day() -> u64 {
     SystemTime::now()
@@ -101,14 +145,8 @@ fn utc_day() -> u64 {
         / 86_400
 }
 
-fn check_budget(kind: OpKind, bytes: u64) -> Result<()> {
-    SHARE_BUDGET
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .consume(utc_day(), kind, bytes)
-}
-
 pub(super) struct Remote {
+    root: PathBuf,
     http: reqwest::Client,
     base: String,
     token: String,
@@ -117,7 +155,10 @@ pub(super) struct Remote {
 impl Remote {
     pub(super) fn new(app: &App) -> Option<Self> {
         Some(Self {
+            root: app.cfg.photos_dir.clone(),
             http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .timeout(Duration::from_secs(600))
                 .build()
                 .ok()?,
@@ -126,25 +167,29 @@ impl Remote {
         })
     }
 
+    async fn check_budget(&self, kind: OpKind, bytes: u64) -> Result<()> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || reserve(&root, utc_day(), kind, bytes))
+            .await?
+            .context(StopRetry)
+    }
+
     fn file_url(&self, id: &str, kind: &str, asset: &str) -> String {
         format!("{}/api/shares/{id}/files/{kind}/{asset}", self.base)
     }
 
-    async fn send(
-        &self,
-        kind: OpKind,
-        bytes: u64,
-        req: reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response> {
-        check_budget(kind, bytes)?;
-        let res = req.bearer_auth(&self.token).send().await?;
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let req = req.bearer_auth(&self.token).build()?;
+        let actual = match req.body() {
+            None => 0,
+            Some(body) => body.as_bytes().context("unknown share upload size")?.len() as u64,
+        };
+        self.check_budget(OpKind::ClassA, actual).await?;
+        let res = self.http.execute(req).await?;
         if !res.status().is_success() {
             let status = res.status();
             let body = res.text().await.unwrap_or_default();
-            return Err(anyhow!(
-                "atlas-share answered {status}: {}",
-                body.chars().take(200).collect::<String>()
-            ));
+            return Err(status_error(status, &body));
         }
         Ok(res)
     }
@@ -163,19 +208,27 @@ impl Remote {
         sent: &(dyn Fn(u64) + Sync),
     ) -> Result<()> {
         let url = self.file_url(id, kind, asset);
-        check_budget(OpKind::ClassB, 0)?;
+        self.check_budget(OpKind::ClassB, 0).await?;
         let head = self.http.head(&url).bearer_auth(&self.token).send().await?;
-        if head.status().is_success() && head.content_length() == Some(size) {
-            return Ok(());
+        // HEAD has no body. Read the stored size from the header, not the body hint.
+        if head.status() != reqwest::StatusCode::NOT_FOUND {
+            if !head.status().is_success() {
+                return Err(status_error(head.status(), "file size check"));
+            }
+            let stored: u64 = head
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .context("missing share file length")?
+                .to_str()?
+                .parse()?;
+            if stored == size {
+                return Ok(());
+            }
         }
         if size <= SINGLE_MAX {
             let body = tokio::fs::read(path).await?;
-            self.send(
-                OpKind::ClassA,
-                body.len() as u64,
-                self.http.put(&url).header("content-type", mime).body(body),
-            )
-            .await?;
+            self.send(self.http.put(&url).header("content-type", mime).body(body))
+                .await?;
             return Ok(());
         }
         #[derive(Deserialize)]
@@ -188,8 +241,6 @@ impl Remote {
         }
         let started: Started = self
             .send(
-                OpKind::ClassA,
-                0,
                 self.http
                     .post(format!("{url}?uploads"))
                     .header("content-type", mime),
@@ -209,16 +260,13 @@ impl Remote {
             let part_url = format!("{url}?upload_id={}&part={n}", started.upload_id);
             let part: Part = with_retries(|| async {
                 Ok(self
-                    .send(
-                        OpKind::ClassA,
-                        chunk.len() as u64,
-                        self.http.put(&part_url).body(chunk.clone()),
-                    )
+                    .send(self.http.put(&part_url).body(chunk.clone()))
                     .await?
                     .json()
                     .await?)
             })
-            .await?;
+            .await
+            .context(StopRetry)?;
             parts.push(json!({ "part": n, "etag": part.etag }));
             sent(read as u64);
             if read < PART {
@@ -226,8 +274,6 @@ impl Remote {
             }
         }
         self.send(
-            OpKind::ClassA,
-            0,
             self.http
                 .post(format!("{url}?upload_id={}&complete", started.upload_id))
                 .json(&json!({ "parts": parts })),
@@ -245,9 +291,12 @@ impl Remote {
             .put(&url)
             .header("content-type", "image/jpeg")
             .body(jpeg.to_vec());
-        match self.send(OpKind::ClassA, jpeg.len() as u64, req).await {
+        match self.send(req).await {
             Ok(_) => Ok(true),
-            Err(e) if e.to_string().starts_with("atlas-share answered 404") => {
+            Err(e)
+                if e.chain()
+                    .any(|cause| cause.to_string().starts_with("atlas-share answered 404")) =>
+            {
                 tracing::warn!(
                     "share {id}: atlas-share has no link previews yet; `atlas share setup` updates it"
                 );
@@ -259,8 +308,6 @@ impl Remote {
 
     pub(super) async fn progress(&self, id: &str, body: &Value) -> Result<()> {
         self.send(
-            OpKind::ClassA,
-            0,
             self.http
                 .put(format!("{}/api/shares/{id}/progress", self.base))
                 .json(body),
@@ -276,11 +323,7 @@ impl Remote {
             ids: Vec<String>,
         }
         Ok(self
-            .send(
-                OpKind::ClassA,
-                0,
-                self.http.get(format!("{}/api/shares", self.base)),
-            )
+            .send(self.http.get(format!("{}/api/shares", self.base)))
             .await?
             .json::<Ids>()
             .await?
@@ -289,8 +332,6 @@ impl Remote {
 
     pub(super) async fn manifest(&self, id: &str, manifest: &Value) -> Result<()> {
         self.send(
-            OpKind::ClassA,
-            0,
             self.http
                 .put(format!("{}/api/shares/{id}", self.base))
                 .json(manifest),
@@ -300,12 +341,8 @@ impl Remote {
     }
 
     pub(super) async fn delete(&self, id: &str) -> Result<()> {
-        self.send(
-            OpKind::ClassA,
-            0,
-            self.http.delete(format!("{}/api/shares/{id}", self.base)),
-        )
-        .await?;
+        self.send(self.http.delete(format!("{}/api/shares/{id}", self.base)))
+            .await?;
         Ok(())
     }
 }
@@ -344,5 +381,82 @@ mod tests {
         b.consume(101, OpKind::ClassA, MAX_UPLOAD_BYTES_PER_DAY)
             .unwrap();
         assert!(b.consume(101, OpKind::ClassA, 1).is_err());
+    }
+
+    #[test]
+    fn reservations_survive_reopen_and_competing_writers() {
+        let dir = std::env::temp_dir().join(super::super::new_id().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let results = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| reserve(&dir, 42, OpKind::ClassA, MAX_UPLOAD_BYTES_PER_DAY / 4))
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().unwrap())
+                .filter(Result::is_ok)
+                .count()
+        });
+        assert_eq!(results, 4);
+        assert!(reserve(&dir, 42, OpKind::ClassA, 1).is_err());
+        assert!(reserve(&dir, 41, OpKind::ClassA, 1).is_err());
+        reserve(&dir, 43, OpKind::ClassA, 1).unwrap();
+        fs::write(dir.join(".share-budget.json"), b"broken").unwrap();
+        assert!(reserve(&dir, 43, OpKind::ClassA, 1).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn denied_requests_do_not_retry_or_write() {
+        use axum::{
+            Router,
+            http::{Method, StatusCode},
+            routing::any,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new().fallback(any(move |method: Method| {
+            let count = count.clone();
+            async move {
+                assert_eq!(method, Method::HEAD);
+                match count.fetch_add(1, Ordering::Relaxed) {
+                    0 => (StatusCode::TOO_MANY_REQUESTS, [("content-length", "0")]),
+                    _ => (StatusCode::OK, [("content-length", "37")]),
+                }
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = std::env::temp_dir().join(super::super::new_id().unwrap());
+        fs::create_dir(&root).unwrap();
+        let remote = Remote {
+            root: root.clone(),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base,
+            token: "local-test".into(),
+        };
+        let send = || {
+            remote.put_file(
+                "id",
+                "t",
+                "a",
+                Path::new("absent"),
+                "image/jpeg",
+                37,
+                &|_| {},
+            )
+        };
+        assert!(with_retries(send).await.unwrap_err().is::<StopRetry>());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        send().await.unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        server.abort();
+        fs::remove_dir_all(root).unwrap();
     }
 }

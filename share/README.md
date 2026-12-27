@@ -134,3 +134,19 @@ Cloudflare.
 Within the R2 free tier for normal use: 10 GB stored, a million writes and
 ten million reads a month, and no egress fees. A share holds storage for a
 week at most. Workers' free plan covers 100,000 requests a day.
+
+## Usage limits
+
+Per UTC day, atlas-server permits 25,000 share admin requests other than
+HEAD, 200,000 HEAD checks and 10 GiB of request bodies. Failed attempts
+count. Servers using the same photos directory share a locked ledger
+(`.share-budget.json`). Keep that directory writable and persistent.
+A damaged ledger stops outbound share requests. Roll out at a UTC day
+boundary because earlier releases kept usage in process memory.
+
+The recipient page stops polling after 1,200 checks or five consecutive
+errors. Refreshing starts a new check. Background tabs pause polling.
+Each R2 listing stops after 128 pages. The Worker throttles requests
+[per Cloudflare location](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/).
+Public requests, scheduled cleanup and multiple R2 operations per request
+can incur additional charges. These controls do not cap the account bill.

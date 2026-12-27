@@ -2,9 +2,9 @@
 
 import { sessionExpiry, signSession, verifySession, verifyPassword } from "./crypto";
 import { contentSecurityPolicy, creatingPage, galleryPage, gatePage, newNonce, noticePage } from "./html";
-import { ASSET_ID_RE, fileKey, isFileKind, isLive, type Manifest, ogKey, type Progress, SHARE_ID_RE } from "./manifest";
+import { ASSET_ID_RE, fileKey, isFileKind, isLive, type Manifest, MAX_ITEMS, ogKey, type Progress, SHARE_ID_RE } from "./manifest";
 import { parseRange } from "./range";
-import { type Env, loadManifest, loadProgress } from "./store";
+import { type Env, listPages, loadManifest, loadProgress } from "./store";
 import { planZip, zipPipe, zipStream } from "./zip";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -124,7 +124,10 @@ async function creating(env: Env, id: string): Promise<Progress | "unknown" | nu
 async function status(env: Env, id: string): Promise<Response> {
   const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" };
   const m = await loadManifest(env.SHARES, id);
-  if (m) return new Response(JSON.stringify({ ready: isLive(m, now()) }), { headers });
+  if (m) {
+    if (!isLive(m, now())) return new Response(JSON.stringify({ gone: true }), { status: 410, headers });
+    return new Response(JSON.stringify({ ready: true }), { headers });
+  }
   const p = await creating(env, id);
   if (!p) return new Response(JSON.stringify({ gone: true }), { status: 404, headers });
   if (p !== "unknown" && !isLive(p, now())) return new Response(JSON.stringify({ gone: true }), { status: 410, headers });
@@ -338,14 +341,12 @@ async function serveZip(request: Request, env: Env, id: string): Promise<Respons
   if (!access) return fileError(404);
   if (m.allow_download !== true) return fileError(403);
 
+  if (m.items.length > MAX_ITEMS) return fileError(413);
   const prefix = `s/${id}/o/`;
   const sizes = new Map<string, number>();
-  let cursor: string | undefined;
-  do {
-    const page = await env.SHARES.list({ prefix, limit: 1000, cursor });
+  for await (const page of listPages(env.SHARES, { prefix })) {
     for (const o of page.objects) sizes.set(o.key.slice(prefix.length), o.size);
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+  }
   const items = m.items.filter((it) => sizes.has(it.id));
   if (items.length === 0) return fileError(404);
 

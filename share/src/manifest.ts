@@ -13,7 +13,7 @@ export const MAX_OG = 2 * 1024 * 1024;
 export const FILE_KINDS = ["t", "v", "o"] as const;
 export type FileKind = (typeof FILE_KINDS)[number];
 
-const MAX_ITEMS = 20_000;
+export const MAX_ITEMS = 20_000;
 const MAX_TITLE = 200;
 const MAX_NAME = 255;
 const MAX_PASSWORD = 1024;

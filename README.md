@@ -7,7 +7,7 @@
 **Atlas** is an open-source, self-hosted photo library, AWS S3-compatible object store, and personal drive built in Rust for a single home server — paired with one native SwiftUI app for iPhone, iPad, and Mac, a standalone Rust CLI, and local GPU semantic search.
 
 - **Docs & AI Agent Setup**: [atlas.lukaloehr.com/docs](https://atlas.lukaloehr.com/docs) · [`llms.txt`](https://atlas.lukaloehr.com/docs/llms.txt) · [`openapi.json`](openapi/openapi.json)
-- **Zero-cloud default**: runs on your own hardware over Tailscale; optional Cloudflare Worker share links include hard software-enforced spend caps (`<$10/mo` worst-case ceiling).
+- **Zero-cloud default**: runs on your own hardware over Tailscale; optional Cloudflare Worker share links have [daily upload limits](share/README.md#usage-limits).
 
 ---
 
@@ -56,7 +56,7 @@ S3 Clients (awscli, rclone)    ──┘                   ├── Postgres 17
 - **Accounts, scoped IAM keys & rate limits** — `admin`, `member`, and `service` accounts; `ATLK…` / `atls_…` keypairs sealed at rest with AES-256-GCM (HKDF-SHA256); per-bucket allowlists, granular scopes (`read`, `write`, `delete`, `media:search`, `admin`), instant revocation, and sharded per-key token-bucket rate limits.
 - **Developer Media API & OpenAPI 3.1** — structured `/v1/media/search` and `/v1/media/similar/{id}` backed by a code-generated [OpenAPI 3.1 schema](openapi/openapi.json) served live at `/openapi.json`.
 - **Personal Drive** — folders over content-addressed files (backed by the `files` bucket) with PDF/image previews, full-text search, and trash.
-- **Sleep-friendly share links** — share albums or photos with optional password protection and cover-preview toggle via your own Cloudflare Worker (`share/`), automatically expiring after 7 days with hard software-enforced R2/Worker spend caps.
+- **Sleep-friendly share links** — share albums or photos with optional password protection and cover-preview toggle via your own Cloudflare Worker (`share/`), automatically expiring after 7 days with daily upload limits and per-location request throttles.
 - **Standalone Rust CLI (`atlas`)** — works from any Linux or macOS machine without SSH (`atlas auth`, `atlas buckets`, `atlas files`, `atlas photos`, `atlas keys`, `atlas accounts`, `atlas openapi`), plus homelab ops (`atlas boot`, `atlas deploy`, `atlas build`, `atlas dev`).
 - **Tailnet-first security & continuous audits** — single port firewalled to loopback and Tailscale, Origin-checked WebSockets, scrubbed terminal PTYs, and a tracked [`security-reviews/`](security-reviews/INDEX.md) register verified in CI.
 

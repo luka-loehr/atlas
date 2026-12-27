@@ -10,7 +10,7 @@ export interface Env {
   UNLOCK_LIMIT?: RateLimit;
   /** Password tries per share from anywhere, against guessing from many addresses. */
   UNLOCK_LIMIT_SHARE?: RateLimit;
-  /** Hard spend/abuse caps ($10/mo ceiling); absent in unit tests. */
+  /** Per-location throttles; absent in unit tests. */
   PUBLIC_LIMIT?: RateLimit;
   PUBLIC_LIMIT_GLOBAL?: RateLimit;
   ADMIN_LIMIT_GLOBAL?: RateLimit;
@@ -18,6 +18,24 @@ export interface Env {
 
 /** Upper bound on shares inspected in one daily cron sweep (prevents runaway R2 list loops). */
 const MAX_SWEEP_SHARES = 500;
+
+// A share permits 20k items with three renditions each. Leave room for
+// metadata and short pages. Never return partial results to reconciliation.
+export async function* listPages(bucket: R2Bucket, options: R2ListOptions) {
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  for (let n = 0; n < 128; n++) {
+    const page: R2Objects = await bucket.list({ ...options, limit: 1000, cursor });
+    if (page.truncated) {
+      cursor = page.cursor;
+      if (!cursor || seen.has(cursor)) throw new Error("R2 listing stalled");
+      seen.add(cursor);
+    }
+    yield page;
+    if (!page.truncated) return;
+  }
+  throw new Error("R2 listing exceeded 128 pages");
+}
 
 export async function loadManifest(bucket: R2Bucket, id: string): Promise<Manifest | null> {
   const obj = await bucket.get(shareKey(id));
@@ -42,24 +60,18 @@ export async function loadProgress(bucket: R2Bucket, id: string): Promise<Progre
 /** Every share id with something stored, for atlas to reconcile against. */
 export async function listShareIds(bucket: R2Bucket): Promise<string[]> {
   const ids: string[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: "s/", delimiter: "/", limit: 1000, cursor });
+  for await (const page of listPages(bucket, { prefix: "s/", delimiter: "/" })) {
     for (const p of page.delimitedPrefixes) ids.push(p.slice(2, -1));
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+  }
   return ids;
 }
 
 export async function deleteShare(bucket: R2Bucket, id: string): Promise<number> {
   const prefix = `s/${id}/`;
   const keys: string[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix, limit: 1000, cursor });
+  for await (const page of listPages(bucket, { prefix })) {
     for (const o of page.objects) keys.push(o.key);
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+  }
 
   const manifest = shareKey(id);
   const rest = keys.filter((k) => k !== manifest);
@@ -93,9 +105,7 @@ export async function deleteEverything(bucket: R2Bucket, pages = 20): Promise<{ 
 export async function sweep(bucket: R2Bucket, now: number): Promise<{ checked: number; deleted: string[] }> {
   const deleted: string[] = [];
   let checked = 0;
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: "s/", delimiter: "/", limit: 1000, cursor });
+  for await (const page of listPages(bucket, { prefix: "s/", delimiter: "/" })) {
     for (const prefix of page.delimitedPrefixes) {
       if (checked >= MAX_SWEEP_SHARES) return { checked, deleted };
       const id = prefix.slice(2, -1);
@@ -118,7 +128,6 @@ export async function sweep(bucket: R2Bucket, now: number): Promise<{ checked: n
         deleted.push(id);
       }
     }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+  }
   return { checked, deleted };
 }
