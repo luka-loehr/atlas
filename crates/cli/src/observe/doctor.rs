@@ -32,7 +32,7 @@ fn run_single_shot_remote_probe(domain: Option<&str>) -> Option<HashMap<String, 
         "echo ssh=1\n\
          if docker version >/dev/null 2>&1; then echo docker=1; else echo docker=0; fi\n\
          used=$(df -P \"$HOME\" 2>/dev/null | awk 'NR==2{{gsub(/%/,\"\",$5); print $5}}')\n\
-         echo \"disk=${{used:-0}}\"\n\
+         echo \"disk=${{used:-unknown}}\"\n\
          if docker image inspect atlas-universal-builder atlas-universal-dev >/dev/null 2>&1; then echo builder=1; else echo builder=0; fi\n\
          if docker image inspect atlas-universal-mobile >/dev/null 2>&1; then echo mobile=1; else echo mobile=0; fi\n\
          if tailscale status >/dev/null 2>&1; then echo tailscale=1; else echo tailscale=0; fi\n\
@@ -106,21 +106,21 @@ pub(crate) fn doctor() {
         },
     );
 
-    let usage: u32 = remote
+    let usage = remote
         .as_ref()
         .and_then(|m| m.get("disk"))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+        .and_then(|s| s.parse::<u32>().ok());
     add(
-        if !ssh || usage >= 85 {
-            St::Fail
-        } else if usage >= 75 {
-            St::Warn
-        } else {
-            St::Pass
+        match usage {
+            None | Some(85..) => St::Fail,
+            Some(75..) => St::Warn,
+            Some(_) => St::Pass,
         },
         "disk free",
-        format!("{usage}% used (guard at 85%)"),
+        usage.map_or_else(
+            || "disk usage unavailable".to_string(),
+            |used| format!("{used}% used (guard at 85%)"),
+        ),
     );
 
     let builder = flag("builder");
