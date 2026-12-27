@@ -29,15 +29,19 @@ private func checkTiles() async throws {
     let fm = FileManager.default
     let support = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? fm.removeItem(at: support) }
+    precondition(GridTiles.diskBytes(in: support) == 0)
+    precondition(!fm.fileExists(atPath: support.path))
     let grid = GridTiles(support: support)
     let index = support.appendingPathComponent("GridTiles/index.json")
     let jpeg = sampleJPEG()
+    let slotBytes = Int64(GridTiles.miniSide * GridTiles.miniSide * 4)
 
     precondition(!grid.store("invalid", jpeg: Data()))
     precondition(grid.store("aa-first", jpeg: jpeg))
     await grid.flush(force: false)
     precondition(grid.mini("aa-first")?.width == GridTiles.miniSide)
     precondition(!fm.fileExists(atPath: index.path))
+    precondition(GridTiles.diskBytes(in: support) == slotBytes + Int64(jpeg.count))
 
     // Fail an atomic save and retry it with no further changes.
     try fm.createDirectory(at: index, withIntermediateDirectories: false)
@@ -47,10 +51,21 @@ private func checkTiles() async throws {
     try fm.removeItem(at: index)
     let ok = await grid.flush()
     precondition(ok)
-    let snapshot = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: index))
+    let saved = try Data(contentsOf: index)
+    let snapshot = try JSONDecoder().decode([String: Int].self, from: saved)
     precondition(snapshot == ["aa-first": 0])
+    // Neither a pending JPEG write nor a separate pinned WebP counts as a grid tile.
+    let pending = support.appendingPathComponent("GridTiles/sharp/aa/pending.jpg.tmp")
+    let other = support.appendingPathComponent("Thumbs512/aa/aa-first.webp")
+    try fm.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try jpeg.write(to: pending)
+    try jpeg.write(to: other)
+    precondition(GridTiles.diskBytes(in: support) == slotBytes + Int64(jpeg.count + saved.count))
+    precondition(fm.fileExists(atPath: pending.path) && fm.fileExists(atPath: other.path))
 
     grid.forget("aa-first")
+    // The mini file keeps the old slot until it is reused.
+    precondition(GridTiles.diskBytes(in: support) == slotBytes + Int64(saved.count))
     precondition(grid.store("bb-next", jpeg: jpeg))
     // The existing on-disk index must never refer to a different image.
     await grid.flush()
@@ -72,6 +87,9 @@ private func checkTiles() async throws {
         let current = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: index))
         precondition(current.count == (batch == 9 ? 482 : 2))
     }
+    let indexBytes = try Data(contentsOf: index).count
+    let allTiles = 482 * (slotBytes + Int64(jpeg.count))
+    precondition(GridTiles.diskBytes(in: support) == allTiles + Int64(indexBytes))
 }
 
 checkNames()

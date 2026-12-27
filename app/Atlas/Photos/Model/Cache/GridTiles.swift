@@ -105,6 +105,30 @@ final class GridTiles: @unchecked Sendable {
 
     // MARK: Reading
 
+    /// Settings counts the pinned files on disk, including unused mini
+    /// slots. Reading the sizes must not open or create the tile store.
+    static func diskBytes(in support: URL) -> Int64 {
+        let directory = support.appendingPathComponent("GridTiles", isDirectory: true)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        let keySet = Set(keys)
+        func size(_ url: URL) -> Int64 {
+            guard let values = try? url.resourceValues(forKeys: keySet),
+                  values.isRegularFile == true else { return 0 }
+            return Int64(values.fileSize ?? 0)
+        }
+
+        var bytes = size(directory.appendingPathComponent("mini.bin"))
+            + size(directory.appendingPathComponent("index.json"))
+        let sharp = directory.appendingPathComponent("sharp", isDirectory: true)
+        if let files = FileManager.default.enumerator(at: sharp, includingPropertiesForKeys: keys,
+                                                      options: .skipsHiddenFiles) {
+            for case let file as URL in files where file.pathExtension == "jpg" {
+                bytes += size(file)
+            }
+        }
+        return bytes
+    }
+
     /// The mini of `id`, at once (a read of 16 KB from the page cache).
     func mini(_ id: String) -> CGImage? {
         let found: (Int, NSData)? = lock.withLock {
