@@ -51,7 +51,8 @@ the nightly Postgres dump (~230 MB) plus whatever was deleted or edited,
 roughly 100 GB a year against 3 TB free.
 
 If the disk has less than 10 % free, the oldest snapshots go first, but never
-one younger than 30 days, never fewer than 2, at most 8 per run, and it stops
+one younger than 30 days, never fewer than 2, at most 8 per run across both
+space checks, and it stops
 as soon as a drop frees less than 1 % (then `current/` itself is what fills the
 disk, and deleting history would not help; it then prunes nothing more for
 space until usage is back under the threshold): recent history is not traded for
@@ -87,6 +88,15 @@ sudo cat /var/lib/atlas-bulk-backup/hold     # what changed
 # broken? restore from the last snapshot (below). intended? release it:
 sudo rm /var/lib/atlas-bulk-backup/hold      # the next run snapshots the new state
 ```
+
+Removing a source from the configuration also counts its mirror’s entries
+toward the brake, including directories and the source marker. The same
+`bulk/github/` exception applies. In that case the job defers space pruning
+and checks all proposed removals together before deleting any stale mirror.
+It requires a marked mirror and a matching marker in the latest snapshot.
+A hold leaves the stale mirrors in place. Correct the source list or review
+the limit before releasing the hold. Releasing it alone does not approve an
+oversized removal.
 
 The snapshots from before stay untouched meanwhile, so a wiped or encrypted
 photo library cannot push the good versions out. The list of changes is kept

@@ -67,6 +67,9 @@ die() { echo "<3>bulk-backup: $*" >&2; exit 1; }
 
 # --- preflight -------------------------------------------------------------
 
+[ "$MAX_SPACE_PRUNE" -ge 0 ] || die "invalid MAX_SPACE_PRUNE"
+[ "$MASS_CHANGE_LIMIT" -ge 0 ] || die "invalid MASS_CHANGE_LIMIT"
+
 exec 9<"$LOCK" || die "lock file $LOCK is missing (run install.sh)"
 flock -w 3600 9 || die "another backup job held $LOCK for an hour"
 
@@ -120,8 +123,10 @@ drop() {
 # Oldest first, while the disk is too full, more than KEEP_MIN are left and
 # the oldest is older than MIN_AGE_DAYS. Recent history is never traded for
 # space: the run warns instead and the health check mails it.
+# Both calls share the same per-run limit. Retention has its own cap.
+space_pruned=0
 make_room() {
-  local s cutoff before n=0
+  local s cutoff before
   cutoff=$(date -u -d "-$MIN_AGE_DAYS days" +%Y-%m-%dT%H%MZ)
   if [ "$(used_pct)" -le $((100 - MIN_FREE_PCT)) ]; then
     rm -f "$STATE_DIR/room-futile"
@@ -135,8 +140,8 @@ make_room() {
     return
   fi
   while [ "$(used_pct)" -gt $((100 - MIN_FREE_PCT)) ]; do
-    if [ "$n" -ge "$MAX_SPACE_PRUNE" ]; then
-      echo "<4>bulk-backup: $DEST is $(used_pct)% full after pruning $n snapshots this run; stopping here" >&2
+    if [ "$space_pruned" -ge "$MAX_SPACE_PRUNE" ]; then
+      echo "<4>bulk-backup: $DEST is $(used_pct)% full after pruning $space_pruned snapshots this run; stopping here" >&2
       return
     fi
     mapfile -t all < <(snapshots)
@@ -147,7 +152,7 @@ make_room() {
     fi
     before=$(used_pct)
     drop "$s"
-    n=$((n + 1))
+    space_pruned=$((space_pruned + 1))
     # Space comes back only once the cleaner has run; without waiting, df
     # still reads full and the loop would take the next snapshot too.
     btrfs -q subvolume sync "$DEST"
@@ -160,7 +165,31 @@ make_room() {
   done
 }
 
-make_room
+# When a source disappears, keep history intact until the brake has checked
+# the whole run. Only remove a known mirror with a previous recovery point.
+stale=()
+shopt -s nullglob
+for d in "$DEST/current"/*/; do
+  d=${d%/}
+  name=${d##*/}
+  for s in "${SOURCES[@]}"; do
+    [ "$(basename "$s")" != "$name" ] || continue 2
+  done
+  stale+=("$d")
+done
+shopt -u nullglob
+if [ "${#stale[@]}" = 0 ]; then
+  make_room
+else
+  latest=$(snapshots | tail -n1)
+  for d in "${stale[@]}"; do
+    name=${d##*/}
+    previous=$DEST/snapshots/$latest/$name
+    [ ! -L "$d" ] && [ -f "$d/$MARKER" ] && [ ! -L "$d/$MARKER" ] \
+      && [ -n "$latest" ] && [ ! -L "$previous" ] && [ -f "$previous/$MARKER" ] && [ ! -L "$previous/$MARKER" ] \
+      || die "refusing to remove current/$name without a marked mirror and prior snapshot"
+  done
+fi
 
 # --- mirror ----------------------------------------------------------------
 
@@ -193,37 +222,65 @@ for s in "${SOURCES[@]}"; do
   [ "$rc" = 0 ] || [ "$rc" = 24 ] || failed_rc+="$s:$rc "
 done
 
-# Drop mirrors of sources that were removed from SOURCES, so they do not linger
-# in every future snapshot.
-shopt -s nullglob
-for d in "$DEST/current"/*/; do
-  name=$(basename "$d")
-  keep=0
-  for s in "${SOURCES[@]}"; do [ "$(basename "$s")" = "$name" ] && keep=1; done
-  [ "$keep" = 1 ] || { echo "removing stale mirror current/$name"; echo "*deleting $name/" >> "$changes"; rm -rf --one-file-system "$d"; }
-done
-shopt -u nullglob
-n_changes=$(( $(wc -l < "$changes") - run_start ))
-
 # Deleted entries and overwritten existing files ('>f' without the '+' of a new
 # file). github/ is left out: its working trees and loose objects come and go
 # with every pushed refactor and git gc, and its history is git's own.
 # rsync pads "*deleting" with extra spaces, hence " +".
-lost=$(grep -E '^(\*deleting|>f[^+])' "$changes" | grep -cEv '^[^ ]+ +bulk/github/' || true)
+# Pending *mirror records include the entry count in field two, even when a
+# prior run stopped after removing a mirror but before taking its snapshot.
+lost=$(awk '
+  /^\*mirror / { n += $2 }
+  /^(\*deleting|>f[^+])/ && !/^[^ ]+ +bulk\/github\// { n++ }
+  END { printf "%.0f\n", n }
+' "$changes")
+
+# Count each entry (including directories) before removing any stale mirror.
+# One byte per entry avoids filename parsing and an unbounded paths journal.
+counts=()
+for i in "${!stale[@]}"; do
+  d=${stale[$i]}
+  count=$(
+    cd "$d" || exit 1
+    if [ "${d##*/}" = bulk ]; then
+      find . -xdev -path ./github -prune -o -printf .
+    else
+      find . -xdev -printf .
+    fi | wc -c
+  ) || die "could not count stale mirror $d"
+  [ "$count" -gt 0 ] || die "empty count for stale mirror $d"
+  counts[$i]=$count
+  lost=$((lost + count))
+done
 if [ "$lost" -gt "$MASS_CHANGE_LIMIT" ]; then
   {
-    echo "$(date -Is): $lost files deleted or overwritten in one run (limit $MASS_CHANGE_LIMIT); no snapshot taken."
-    echo "Check /srv/bulk. If this was intended: sudo rm $STATE_DIR/hold (the next run snapshots it)."
+    echo "$(date -Is): $lost deleted, overwritten or proposed for removal (limit $MASS_CHANGE_LIMIT); no snapshot taken."
+    if [ "${#stale[@]}" -gt 0 ]; then
+      echo "Stale mirrors left intact. Restore missing sources or review MASS_CHANGE_LIMIT before releasing this hold."
+      for i in "${!stale[@]}"; do
+        printf 'Would remove %q (%d entries)\n' "${stale[$i]}" "${counts[$i]}"
+      done
+    else
+      echo "Check /srv/bulk. If this was intended: sudo rm $STATE_DIR/hold (the next run snapshots it)."
+    fi
     echo "First entries:"
-    grep -E '^(\*deleting|>f[^+])' "$changes" | grep -Ev '^[^ ]+ +bulk/github/' | head -n 20 || true
+    grep -E '^(\*mirror |\*deleting|>f[^+])' "$changes" | grep -Ev '^[^ ]+ +bulk/github/' | head -n 20 || true
   } > "$STATE_DIR/hold"
   # Releasing the hold accepts these changes: start the list afresh, while
   # pending stays so the next run snapshots the accepted state.
   : > "$changes"
-  die "mass change: $lost files deleted or overwritten, holding (see $STATE_DIR/hold)"
+  die "mass change: $lost entries affected, holding (see $STATE_DIR/hold)"
 fi
 
 [ -z "$failed_rc" ] || die "rsync failed (source:exit): $failed_rc"
+
+n_changes=$(( $(wc -l < "$changes") - run_start ))
+for i in "${!stale[@]}"; do
+  d=${stale[$i]}
+  echo "removing stale mirror current/${d##*/}"
+  printf '*mirror %d %q\n' "${counts[$i]}" "${d##*/}" >> "$changes"
+  rm -rf --one-file-system "$d"
+  n_changes=$((n_changes + counts[i]))
+done
 
 # --- snapshot --------------------------------------------------------------
 
