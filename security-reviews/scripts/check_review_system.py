@@ -10,12 +10,14 @@ scan. Starts no active test and touches no network.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
 import review_lib as lib
 import update_audits_html
@@ -107,6 +109,7 @@ PRIVATE_IPV4 = re.compile(
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 ALLOWED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net", "users.noreply.github.com")
 SCANNED_SUFFIXES = {".md", ".json", ".html", ".txt", ".yml", ".yaml"}
+TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9-]*[a-z0-9]")
 
 
 class StrictParser(HTMLParser):
@@ -250,7 +253,9 @@ def check_index(errors: list[str], findings: list[dict]) -> None:
         )
 
 
-def check_queue(errors: list[str], queue: list[dict[str, str]]) -> None:
+def check_queue(
+    errors: list[str], queue: list[dict[str, str]], pass_ids: set[str]
+) -> None:
     seen = set()
     required = {"Task", "Status", "Type", "Track", "Scope", "Priority", "Findings", "Claim", "Note"}
     if not queue:
@@ -279,7 +284,7 @@ def check_queue(errors: list[str], queue: list[dict[str, str]]) -> None:
             if not (ROOT / "findings" / f"{ref}.md").is_file():
                 errors.append(f"QUEUE.md: {task}: unknown finding {ref}")
         for ref in re.findall(r"PASS-\d{8}-\d{3}", row["Findings"]):
-            if ref not in {p["id"] for p in lib.load_passes()}:
+            if ref not in pass_ids:
                 errors.append(f"QUEUE.md: {task}: unknown PASS statement {ref}")
         claim = row["Claim"]
         if claim not in ("-", "") and not (ROOT / "claims" / f"{claim}.md").is_file():
@@ -289,9 +294,9 @@ def check_queue(errors: list[str], queue: list[dict[str, str]]) -> None:
 QUEUE_STATUSES = lib.QUEUE_STATUSES
 
 
-def check_passes(errors: list[str]) -> None:
+def check_passes(errors: list[str], passes: list[dict[str, Any]]) -> None:
     seen = set()
-    for item in lib.load_passes():
+    for item in passes:
         pid = item.get("id", "")
         if not lib.PASS_ID_RE.fullmatch(pid) or pid in seen:
             errors.append(f"data/passes.json: invalid or duplicate id {pid!r}")
@@ -310,8 +315,8 @@ def check_passes(errors: list[str]) -> None:
                     errors.append(f"data/passes.json: {pid}: {key} required once verified")
 
 
-def check_timeline(errors: list[str]) -> None:
-    for entry in lib.load_timeline():
+def check_timeline(errors: list[str], timeline: list[dict[str, Any]]) -> None:
+    for entry in timeline:
         if lib.parse_iso(entry.get("at")) is None:
             errors.append(f"data/timeline.json: timestamp needs ISO-8601 with zone: {entry.get('at')!r}")
         if blank(entry.get("text")):
@@ -415,6 +420,7 @@ def check_fix_logs(errors: list[str]) -> None:
                 errors.append(f"fix-logs/{path.name}: unknown finding {ref}")
 
 
+@functools.lru_cache(maxsize=512)
 def markdown_anchors(path: Path) -> set[str]:
     anchors: set[str] = set()
     seen: dict[str, int] = {}
@@ -468,12 +474,19 @@ def check_html(errors: list[str]) -> None:
             errors.append(f"{relative}: external assets are not allowed: {parser.external[:3]}")
 
 
-def check_generated(errors: list[str]) -> None:
-    for relative, content in update_humans_read_this_first.outputs().items():
+def check_generated(
+    errors: list[str],
+    findings: list[dict[str, Any]],
+    passes: list[dict[str, Any]],
+    timeline: list[dict[str, Any]],
+) -> None:
+    for relative, content in update_humans_read_this_first.outputs(
+        findings=findings, passes=passes, timeline=timeline
+    ).items():
         path = ROOT / relative
         if not path.exists() or path.read_text(encoding="utf-8") != content:
             errors.append(f"{relative} is out of date: run python3 security-reviews/scripts/update_humans_read_this_first.py")
-    audits = update_audits_html.lib.render_audits(lib.load_findings())
+    audits = update_audits_html.lib.render_audits(findings)
     if (ROOT / "audits.html").read_text(encoding="utf-8") != audits:
         errors.append("audits.html is out of date: run python3 security-reviews/scripts/update_audits_html.py")
 
@@ -495,32 +508,63 @@ def check_redaction(errors: list[str]) -> None:
     # Public repositories list extra forbidden patterns in data/repo.json, so the
     # script itself names no internal detail.
     # Internal words are listed only as SHA-256 hashes of lower-case tokens.
-    forbidden = [(re.compile(item["pattern"], re.I), item["label"]) for item in cfg.get("forbidden_patterns", [])]
-    hashed = set(cfg.get("forbidden_token_sha256", []))
+    forbidden = [(re.compile(item["pattern"], re.I | re.M), item["label"]) for item in cfg.get("forbidden_patterns", [])]
+    hashed = frozenset(cfg.get("forbidden_token_sha256", []))
+
+    @functools.lru_cache(maxsize=32768)
+    def token_matches_hash(token: str) -> bool:
+        if hashlib.sha256(token.encode()).hexdigest() in hashed:
+            return True
+        if "-" in token:
+            for part in token.split("-"):
+                if hashlib.sha256(part.encode()).hexdigest() in hashed:
+                    return True
+        return False
+
+    repo_json = ROOT / "data" / "repo.json"
     for path in sorted(ROOT.rglob("*")):
         if not path.is_file() or path.suffix not in SCANNED_SUFFIXES:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        for number, line in enumerate(text.splitlines(), 1):
-            where = f"{rel(path)}:{number}"
-            for pattern, label in SECRET_PATTERNS:
-                if pattern.search(line):
-                    errors.append(f"redaction: {label} in {where}")
-            if PRIVATE_IPV4.search(line):
-                errors.append(f"redaction: private IPv4 address in {where} (write a placeholder or a CIDR range)")
-            for email in EMAIL.findall(line):
-                if not email.lower().endswith(ALLOWED_EMAIL_DOMAINS):
-                    errors.append(f"redaction: e-mail address in {where} (write <owner-email> or <test-account>)")
-            if hashed:
-                for token in re.findall(r"[a-z0-9][a-z0-9-]*[a-z0-9]", line.lower()):
-                    candidates = {token, *token.split("-")}
-                    if any(hashlib.sha256(c.encode()).hexdigest() in hashed for c in candidates):
-                        errors.append(f"public repository: internal name in {where}")
-                        break
-            if forbidden and path != ROOT / "data" / "repo.json":
-                for pattern, label in forbidden:
+        rpath = rel(path)
+
+        for pattern, label in SECRET_PATTERNS:
+            if pattern.search(text):
+                for number, line in enumerate(text.splitlines(), 1):
                     if pattern.search(line):
-                        errors.append(f"public repository: {label} in {where}")
+                        errors.append(f"redaction: {label} in {rpath}:{number}")
+
+        if PRIVATE_IPV4.search(text):
+            for number, line in enumerate(text.splitlines(), 1):
+                if PRIVATE_IPV4.search(line):
+                    errors.append(
+                        f"redaction: private IPv4 address in {rpath}:{number} (write a placeholder or a CIDR range)"
+                    )
+
+        if "@" in text:
+            for m in EMAIL.finditer(text):
+                if not m.group(0).lower().endswith(ALLOWED_EMAIL_DOMAINS):
+                    line_no = text.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"redaction: e-mail address in {rpath}:{line_no} (write <owner-email> or <test-account>)"
+                    )
+
+        if hashed:
+            flagged_lines: set[int] = set()
+            lower_text = text.lower()
+            for m in TOKEN_RE.finditer(lower_text):
+                if token_matches_hash(m.group(0)):
+                    line_no = lower_text.count("\n", 0, m.start()) + 1
+                    if line_no not in flagged_lines:
+                        flagged_lines.add(line_no)
+                        errors.append(f"public repository: internal name in {rpath}:{line_no}")
+
+        if forbidden and path != repo_json:
+            for pattern, label in forbidden:
+                if pattern.search(text):
+                    for number, line in enumerate(text.splitlines(), 1):
+                        if pattern.search(line):
+                            errors.append(f"public repository: {label} in {rpath}:{number}")
 
 
 def main() -> int:
@@ -531,17 +575,19 @@ def main() -> int:
         return 1
     check_json(errors)
     queue = lib.load_queue()
+    passes = lib.load_passes()
+    timeline = lib.load_timeline()
     findings = check_findings(errors)
     check_index(errors, findings)
-    check_queue(errors, queue)
-    check_passes(errors)
-    check_timeline(errors)
+    check_queue(errors, queue, {p.get("id", "") for p in passes})
+    check_passes(errors, passes)
+    check_timeline(errors, timeline)
     check_runs(errors)
     check_claims(errors)
     check_fix_logs(errors)
     check_links(errors)
     check_html(errors)
-    check_generated(errors)
+    check_generated(errors, findings, passes, timeline)
     check_authorization(errors)
     check_redaction(errors)
     if errors:
@@ -550,7 +596,7 @@ def main() -> int:
         return 1
     sec = sum(1 for f in findings if f["kind"] == "SEC")
     aud = len(findings) - sec
-    print(f"security-reviews ok: {sec} SEC, {aud} AUD findings, {len(lib.load_passes())} PASS statements, "
+    print(f"security-reviews ok: {sec} SEC, {aud} AUD findings, {len(passes)} PASS statements, "
           f"{len(queue)} queue tasks, {len(lib.run_dirs())} runs")
     return 0
 
