@@ -68,3 +68,5 @@ dying. [`../bulk-backup/`](../bulk-backup/) copies it every hour onto the USB
 backup disk (`/srv/bulk-backup/current/backups/`, versioned in
 `snapshots/`). Both disks are still in the same box, so this is not an
 off-site copy.
+
+The drill stops if `atlas_restore_drill` already exists. Review any retained scratch database before another run.

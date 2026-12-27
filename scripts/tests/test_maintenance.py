@@ -112,7 +112,8 @@ pg_restore)
     test "$(cat)" = archive ;;
 psql)
     case "$*" in
-    *" -d postgres "*) : ;;
+    *"DROP DATABASE"*) echo dropped > dropped ;;
+    *"CREATE DATABASE"*) if [ "$MODE" = occupied ]; then exit 1; fi ;;
     *"-XqAt "*" -d atlas")
         read -r begin
         read -r snapshot
@@ -150,6 +151,14 @@ esac
         )
         self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
         return proc.stdout + proc.stderr
+
+    def test_existing_drill_is_preserved(self):
+        self.simulate("backup.sh")
+        self.simulate("restore-drill.sh", "occupied", 1)
+        self.assertFalse((self.root / "dropped").exists())
+        self.assertFalse((self.root / "restored-sql").exists())
+        self.simulate("restore-drill.sh")
+        self.assertTrue((self.root / "dropped").exists())
 
     def test_snapshot_and_mismatches(self):
         self.simulate("backup.sh")

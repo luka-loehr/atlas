@@ -30,8 +30,14 @@ echo "drill: restoring $dump into $DRILL_DB"
 
 psql_c() { docker exec "$CONTAINER" psql -X -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$1" -Atc "$2"; }
 
-docker exec "$CONTAINER" psql -U "$DB_USER" -d postgres -c "DROP DATABASE IF EXISTS $DRILL_DB" > /dev/null
-docker exec "$CONTAINER" psql -U "$DB_USER" -d postgres -c "CREATE DATABASE $DRILL_DB TEMPLATE template0" > /dev/null
+# CREATE fails if the name is taken. In particular a --keep database from
+# an earlier drill must never be dropped by another invocation.
+psql_c postgres "CREATE DATABASE $DRILL_DB TEMPLATE template0" > /dev/null
+cleanup() {
+  psql_c postgres "DROP DATABASE $DRILL_DB" > /dev/null || return 1
+  echo "drill: scratch DB dropped"
+}
+if [ "$KEEP" != "--keep" ]; then trap cleanup EXIT; fi
 
 docker exec -i "$CONTAINER" pg_restore -U "$DB_USER" -d "$DRILL_DB" --no-owner --exit-on-error < "$dump"
 
@@ -69,10 +75,5 @@ fi
 dim=$(psql_c "$DRILL_DB" "SELECT vector_dims(vec) FROM embeddings LIMIT 1")
 echo "embeddings vector_dims: $dim (expect 2048)"
 [ "$dim" = "2048" ] || fail=1
-
-if [ "$KEEP" != "--keep" ]; then
-  docker exec "$CONTAINER" psql -U "$DB_USER" -d postgres -c "DROP DATABASE $DRILL_DB" > /dev/null
-  echo "drill: scratch DB dropped"
-fi
 
 if [ "$fail" = 0 ]; then echo "drill: PASS"; else echo "drill: FAIL"; exit 1; fi
