@@ -16,7 +16,7 @@
 #   --out-dir <dir>             Directory for final artifacts (default: dist/mac)
 #   --notary-profile <profile>  notarytool keychain profile (default: atlas-notary)
 #   --skip-notarize             Skip Apple notarization & stapling
-#   --skip-appcast              Skip Sparkle appcast.xml generation
+#   --skip-appcast              Skip Sparkle appcast.xml (always skipped for arm64)
 #   --skip-upload               Keep artifacts in --out-dir; do not upload to GitHub
 #   --adhoc                     Local ad-hoc build (implies --skip-notarize
 #                               --skip-appcast --skip-upload; no DEVELOPMENT_TEAM)
@@ -37,7 +37,7 @@
 #   NOTARY_PROFILE     Keychain profile for notarytool (default: atlas-notary)
 #   ATLAS_MAC_ARCH     Default for --arch (default: universal)
 #   DMG_VOLNAME        Default for --volname (default: Atlas)
-#   GITHUB_REPO        Release repo slug (default: luka-loehr/atlas)
+#   GITHUB_REPO        Release repo slug (defaults to gh repository on upload)
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -58,7 +58,7 @@ ARCH=${ATLAS_MAC_ARCH:-universal}
 VOLNAME=${DMG_VOLNAME:-Atlas}
 OUT_DIR="dist/mac"
 PROFILE=${NOTARY_PROFILE:-atlas-notary}
-GITHUB_REPO=${GITHUB_REPO:-luka-loehr/atlas}
+GITHUB_REPO=${GITHUB_REPO:-}
 SKIP_NOTARIZE=0
 SKIP_APPCAST=0
 SKIP_UPLOAD=0
@@ -157,6 +157,13 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$ROOT"
+# Match the repository gh would use for uploads, including a fork. Keep
+# offline packaging independent of gh when there is no explicit override.
+if [[ -z "$GITHUB_REPO" && "$SKIP_UPLOAD" -eq 0 ]]; then
+  GITHUB_REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+  [[ -n "$GITHUB_REPO" ]] || die "could not resolve GitHub repository"
+fi
+GITHUB_REPO=${GITHUB_REPO:-luka-loehr/atlas}
 mkdir -p "$OUT_DIR"
 
 echo "› generate Xcode project"
@@ -264,8 +271,12 @@ else
   echo "› skipping .dmg notarization (--skip-notarize)"
 fi
 
+# Sparkle has one feed URL for both Intel and Apple silicon. An arm64-only
+# upload must never replace the universal update with an Intel-incompatible ZIP.
 APPCAST=""
-if [[ "$SKIP_APPCAST" -eq 0 ]]; then
+if [[ "$ARCH" == arm64 ]]; then
+  echo "› arm64 packages are direct downloads. Only universal builds update appcast.xml."
+elif [[ "$SKIP_APPCAST" -eq 0 ]]; then
   echo "› generate Sparkle appcast.xml"
   BIN="build-mac/SourcePackages/artifacts/sparkle/Sparkle/bin"
   [[ -x "$BIN/generate_appcast" ]] || die "Sparkle tools missing at $BIN: build the Mac app once to fetch packages"
@@ -274,6 +285,7 @@ if [[ "$SKIP_APPCAST" -eq 0 ]]; then
     --link "https://github.com/$GITHUB_REPO/releases/tag/$TAG" \
     "$WORK/updates"
   APPCAST="$WORK/updates/appcast.xml"
+  [[ -s "$APPCAST" ]] || die "Sparkle did not generate appcast.xml"
 else
   echo "› skipping Sparkle appcast (--skip-appcast)"
 fi
@@ -304,7 +316,7 @@ echo "  sha256: $(cat "$FINAL_ZIP_SHA")"
 
 if [[ "$SKIP_UPLOAD" -eq 0 ]]; then
   echo "› upload release assets to GitHub tag $TAG"
-  gh release upload "$TAG" "${UPLOAD_FILES[@]}" --clobber
+  gh release upload "$TAG" "${UPLOAD_FILES[@]}" --repo "$GITHUB_REPO" --clobber
   echo "✓ Atlas $VERSION ($ARCH) published to $TAG"
 else
   echo "✓ Atlas $VERSION ($ARCH) packaged in $OUT_DIR (upload skipped)"

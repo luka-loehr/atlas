@@ -98,12 +98,18 @@ generates `appcast.xml` with Sparkle's `generate_appcast`, and uploads the
 artifacts to the GitHub release with `gh release upload --clobber` (unless
 `--skip-upload`).
 
+Only a universal build generates and uploads the shared Sparkle feed. If you
+also publish arm64 packages, they remain direct downloads. The arm64 command
+leaves any existing `appcast.xml` untouched. Run
+`python3 tests/test_release_mac.py` to check the command logic offline.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `DEVELOPMENT_TEAM` | — (required unless `--adhoc`) | Apple team ID used for the archive and the Developer ID export |
 | `NOTARY_PROFILE` | `atlas-notary` | keychain profile for `notarytool` |
 | `ATLAS_MAC_ARCH` | `universal` | Default architecture slice(s) (`universal` or `arm64`) |
 | `DMG_VOLNAME` | `Atlas` | Mounted DMG volume name |
+| `GITHUB_REPO` | Current gh repository for uploads, `luka-loehr/atlas` for offline packaging | Repository for the upload and appcast download URLs |
 
 Needed once per Mac: a "Developer ID Application" certificate of the team in
 the keychain, notarization credentials
