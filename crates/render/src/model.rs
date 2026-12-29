@@ -69,6 +69,12 @@ pub struct Job {
     pub input_bytes: u64,
     pub input_sha256: String,
     pub progress: Option<String>,
+    #[serde(default)]
+    pub structured_progress: Option<crate::progress::Progress>,
+    #[serde(default)]
+    pub progress_updated_at: Option<u64>,
+    #[serde(default)]
+    pub(crate) progress_seq: Option<u64>,
     pub error: Option<String>,
     pub outputs: Vec<Artifact>,
     pub resume_from: Option<String>,
@@ -205,6 +211,9 @@ impl Job {
             input_bytes: 0,
             input_sha256: String::new(),
             progress: None,
+            structured_progress: None,
+            progress_updated_at: None,
+            progress_seq: None,
             error: None,
             outputs: vec![],
             resume_from,
@@ -225,6 +234,8 @@ impl Job {
             "finished_at": self.finished_at, "timeout_secs": self.timeout_secs,
             "vram_mib": self.vram_mib, "input_bytes": self.input_bytes,
             "input_sha256": self.input_sha256, "progress": self.progress,
+            "structured_progress": self.structured_progress,
+            "progress_updated_at": self.progress_updated_at,
             "error": self.error, "outputs": outputs, "resume_from": self.resume_from,
             "max_gpu_pct": self.max_gpu_pct, "max_gpu_memory_mib": self.max_gpu_memory_mib,
         })
@@ -395,7 +406,7 @@ mod tests {
             sha256: "test".into(),
         });
         let mut expected = serde_json::to_value(&j).unwrap();
-        for field in ["key_hash", "request_hash", "uid"] {
+        for field in ["key_hash", "request_hash", "uid", "progress_seq"] {
             assert!(expected.as_object_mut().unwrap().remove(field).is_some());
         }
         assert_eq!(j.public(), expected);

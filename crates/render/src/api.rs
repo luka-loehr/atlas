@@ -116,6 +116,7 @@ pub async fn info(State(s): State<Shared>, Extension(owner): Extension<String>) 
             "id":j.id,"owner":j.owner,"kind":j.kind,"status":j.status,
             "created_at":j.created_at,"started_at":j.started_at,"finished_at":j.finished_at,
             "workers":j.workers,"progress":j.progress,"vram_mib":j.vram_mib,
+            "structured_progress":j.structured_progress,"progress_updated_at":j.progress_updated_at,
             "file_count":j.outputs.len()
         })).collect());
     }

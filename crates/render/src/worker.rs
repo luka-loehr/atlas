@@ -162,10 +162,14 @@ fn command(s: &Shared, j: &Job) -> Result<Command> {
         .kill_on_drop(true);
     Ok(cmd)
 }
-async fn pump(mut input: impl AsyncRead + Unpin, sender: mpsc::Sender<Vec<u8>>) {
+async fn pump(
+    mut input: impl AsyncRead + Unpin,
+    stream: usize,
+    sender: mpsc::Sender<(usize, Vec<u8>)>,
+) {
     let mut buf = [0u8; 16384];
     while let Ok(n) = input.read(&mut buf).await {
-        if n == 0 || sender.send(buf[..n].to_vec()).await.is_err() {
+        if n == 0 || sender.send((stream, buf[..n].to_vec())).await.is_err() {
             break;
         }
     }
@@ -214,32 +218,31 @@ async fn execute(s: &Shared, j: &Job) -> Result<()> {
         .await?;
     let mut child = command(s, j)?.spawn()?;
     let (tx, mut rx) = mpsc::channel(24);
-    tokio::spawn(pump(child.stdout.take().unwrap(), tx.clone()));
-    tokio::spawn(pump(child.stderr.take().unwrap(), tx));
+    tokio::spawn(pump(child.stdout.take().unwrap(), 0, tx.clone()));
+    tokio::spawn(pump(child.stderr.take().unwrap(), 1, tx));
     let mut logged = 0;
     let started = Instant::now();
     let mut check = tokio::time::interval(Duration::from_millis(400));
     let mut status = None;
-    let mut tail = String::new();
+    let mut lines = [
+        crate::progress::Lines::default(),
+        crate::progress::Lines::default(),
+    ];
     let mut ended = false;
     while !ended || status.is_none() {
         tokio::select! {
          r=child.wait(),if status.is_none()=>status=Some(r?),
          part=rx.recv(),if !ended=>{
-          if let Some(buf)=part{
+          if let Some((stream, buf))=part{
            if logged<8*1024*1024{
             log.write_all(&buf).await?;logged+=buf.len();
             if logged>=8*1024*1024{log.write_all(b"\n[log limit reached]\n").await?;}
            }
-           tail.push_str(&String::from_utf8_lossy(&buf));
-           if let Some((head,rest))=tail.rsplit_once('\n'){
-            if let Some(p)=head.lines().rev().find_map(|l|l.strip_prefix("ATLAS_PROGRESS "))
-            && let Some(q)=s.queue.lock().await.get_mut(&j.id){
-             q.progress=Some(p.chars().take(80).collect());
+           for line in lines[stream].push(&buf).into_iter().filter(|l| l.starts_with(b"ATLAS_PROGRESS ")) {
+            if let Some(q)=s.queue.lock().await.get_mut(&j.id){
+             crate::progress::apply(q, &line, model::now());
             }
-            tail=rest.chars().take(256).collect();
            }
-           if tail.len()>1024{tail.clear();}
           }else{ended=true;}
          }
          _=check.tick()=>{

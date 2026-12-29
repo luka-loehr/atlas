@@ -2,6 +2,7 @@
 //! intentionally absent from this process.
 mod api;
 mod model;
+mod progress;
 mod scheduler;
 mod worker;
 
