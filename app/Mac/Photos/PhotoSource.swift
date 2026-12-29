@@ -3,6 +3,7 @@ import SwiftUI
 /// Which photos a browser shows.
 enum PhotoSource: Hashable {
     case library
+    case screenshots
     case special(SpecialKind)
     case album(Album)
     case person(Person)
@@ -24,6 +25,8 @@ struct PhotoSourceEmpty: View {
                 ContentUnavailableView("No Photos", systemImage: "photo.on.rectangle",
                                        description: Text("Photos backed up from your iPhone appear here."))
             }
+        case .screenshots:
+            ContentUnavailableView("No Screenshots", systemImage: "camera.viewfinder")
         case .special(.favorites):
             ContentUnavailableView("No Favorites", systemImage: "heart",
                                    description: Text("Press . on a photo, or choose Image › Favorite, to add it here."))

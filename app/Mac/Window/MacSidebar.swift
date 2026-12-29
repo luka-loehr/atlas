@@ -73,6 +73,7 @@ struct MacSidebar: View {
                 window.sidebar = item
             })) {
             Section("Albums", isExpanded: $albumsExpanded) {
+                row(.screenshots)
                 ForEach(model.userAlbums) { album in
                     HStack {
                         Label(album.title, systemImage: "rectangle.stack").lineLimit(1)

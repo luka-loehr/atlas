@@ -139,12 +139,14 @@ struct MacRootView: View {
                 if item.searchesFiles {
                     MacDriveSearch(query: window.search).id(model.library.host)
                 } else {
-                    MacSearchView(query: window.search)
+                    MacSearchView(query: window.search).id(session.activeSessionKey)
                 }
             } else {
                 switch item {
                 case .library:
                     MacPhotoBrowser(source: .library)
+                case .screenshots:
+                    MacPhotoBrowser(source: .screenshots)
                 case .people:
                     MacPeopleView()
                 case .special(let kind):

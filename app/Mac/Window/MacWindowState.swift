@@ -4,6 +4,7 @@ import SwiftUI
 /// where it was (`SceneStorage`).
 enum SidebarItem: Hashable, Codable {
     case library
+    case screenshots
     case people
     case special(SpecialKind)
     case album(Int)
@@ -15,6 +16,7 @@ enum SidebarItem: Hashable, Codable {
     var title: String {
         switch self {
         case .library: "Library"
+        case .screenshots: "Screenshots"
         case .people: "People"
         case .special(let kind): kind.title
         case .album: "Album"
@@ -28,6 +30,7 @@ enum SidebarItem: Hashable, Codable {
     var symbol: String {
         switch self {
         case .library: "photo.on.rectangle.angled"
+        case .screenshots: "camera.viewfinder"
         case .people: "person.crop.square"
         case .special(let kind): kind.icon
         case .album: "rectangle.stack"

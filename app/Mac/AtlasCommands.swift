@@ -5,6 +5,7 @@ import SwiftUI
 /// hidden, so the menus keep their shape (HIG, "The menu bar").
 struct AtlasCommands: Commands {
     var model: AppModel
+    @AppStorage("showScreenshotsInLibrary") private var showScreenshots = true
 
     @FocusedValue(\.photoActions) private var photos
     @FocusedValue(\.windowActions) private var window
@@ -101,6 +102,7 @@ struct AtlasCommands: Commands {
                 .keyboardShortcut("-", modifiers: .command)
                 .disabled(window == nil || (window?.state.zoom ?? 0) <= 0)
             Divider()
+            Toggle("Show Screenshots in Library", isOn: $showScreenshots)
             Button("Refresh") { window?.refresh() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(window == nil || !model.session.isConnected)
@@ -115,6 +117,7 @@ struct AtlasCommands: Commands {
             go("People", .people, "2")
             go("Favorites", .special(.favorites), "3")
             go("Videos", .special(.videos), "4")
+            go("Screenshots", .screenshots, nil)
             Divider()
             go("Files", .files, "5")
             go("Shared Links", .sharedLinks, "6")

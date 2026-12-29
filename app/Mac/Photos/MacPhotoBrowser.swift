@@ -7,8 +7,10 @@ import AppKit
 /// bar's Image menu, the toolbar, the context menu and the keyboard.
 struct MacPhotoBrowser: View {
     let source: PhotoSource
+    @AppStorage("showScreenshotsInLibrary") private var showScreenshots = true
     /// Search results come with their photos.
     var given: [Asset]? = nil
+    var givenRevision = 0
     /// Optional matched speech/scene snippets keyed by asset ID (from Search).
     var searchSnippets: [String: PhotoClient.SearchSnippet] = [:]
     /// Floats over the top of the grid, under the toolbar (how a search was
@@ -71,7 +73,13 @@ struct MacPhotoBrowser: View {
                 window.pendingPhotoID = nil
             }
             .task(id: source) { await load() }
-            .onChange(of: library.revision) { if source == .library { syncInspector() } }
+            .onChange(of: givenRevision) { if let given { applySearch(given) } }
+            .onChange(of: shownRevision) {
+                guard source == .library || source == .screenshots else { return }
+                if !selection.isEmpty { selection.formIntersection(Set(shown.map(\.id))) }
+                if let viewing, !shown.contains(where: { $0.id == viewing }) { self.viewing = nil }
+                syncInspector()
+            }
             .onChange(of: selection) { syncInspector() }
             .onChange(of: viewing) { syncInspector() }
             .modifier(ViewerChrome(open: viewing != nil, window: window))
@@ -163,7 +171,11 @@ struct MacPhotoBrowser: View {
     private var photos: some View {
         ZStack {
             if shown.isEmpty {
-                if loaded || (source == .library && library.loaded) {
+                if source == .screenshots && !model.photoIndex.ready && !model.session.isDemoMode {
+                    if model.photoIndex.failed {
+                        ServerUnavailableView()
+                    } else { ProgressView() }
+                } else if loaded || (source == .library && library.loaded) {
                     PhotoSourceEmpty(source: source, online: library.online)
                 } else {
                     ProgressView()
@@ -177,12 +189,12 @@ struct MacPhotoBrowser: View {
                              menu: { contextMenu($0) },
                              onTopIndex: { i in
                                  guard source == .library else { return }
-                                 let label = library.month(at: i)?.label
+                                 let label = shown[safe: i].flatMap { library.position(of: $0.id) }.flatMap { library.month(at: $0)?.label }
                                  if label != viewport.topMonth { viewport.topMonth = label }
                              },
                              onVisible: { lo, hi in
                                  guard source == .library else { return }
-                                 let days = Self.days(library.assets, lo, hi)
+                                 let days = Self.days(shown, lo, hi)
                                  if days != viewport.days { viewport.days = days }
                              },
                              onFavoriteKey: { actions(for: targetIDs).toggleFavorite?() },
@@ -331,8 +343,19 @@ struct MacPhotoBrowser: View {
 
     // MARK: - What is shown
 
-    private var shown: [Asset] { source == .library ? library.assets : assets }
-    private var shownRevision: Int { source == .library ? library.revision : revision }
+    private var shown: [Asset] {
+        switch source {
+        case .library: return showScreenshots ? library.assets : model.photoIndex.timeline(library, screenshots: false)
+        case .screenshots: return model.photoIndex.timeline(library, screenshots: true)
+        default: return assets
+        }
+    }
+
+    private var shownRevision: Int {
+        guard source == .library || source == .screenshots else { return revision }
+        if source == .library && showScreenshots { return library.revision }
+        return ~(library.revision &+ model.photoIndex.screenshotRevision)
+    }
     private var isTrash: Bool { source == .special(.trash) }
     private var gated: Bool { source == .special(.locked) && !unlocked }
 
@@ -346,11 +369,11 @@ struct MacPhotoBrowser: View {
     /// The assets of `ids` in the order shown, without walking the whole
     /// library: the library answers positions from its index.
     private func lookup<S: Sequence>(_ ids: S) -> [Asset] where S.Element == String {
-        if source == .library {
+        if source == .library && showScreenshots {
             return ids.compactMap { library.position(of: $0) }.sorted().compactMap { library.assets[safe: $0] }
         }
         let set = Set(ids)
-        return set.isEmpty ? [] : assets.filter { set.contains($0.id) }
+        return set.isEmpty ? [] : shown.filter { set.contains($0.id) }
     }
 
     private var viewed: Asset? { viewing.flatMap { lookup([$0]).first } }
@@ -367,6 +390,7 @@ struct MacPhotoBrowser: View {
         }
         switch source {
         case .library: return "Library"
+        case .screenshots: return "Screenshots"
         case .special(let kind): return kind.title
         case .album: return albumName
         case .person(let person): return person.displayName
@@ -417,17 +441,24 @@ struct MacPhotoBrowser: View {
 
     // MARK: - Loading
 
+    private func applySearch(_ items: [Asset]) {
+        guard !loaded || assets != items else { return }
+        assets = items
+        revision &+= 1
+        loaded = true
+        if !selection.isEmpty { selection.formIntersection(Set(items.map(\.id))) }
+        if let viewing, !items.contains(where: { $0.id == viewing }) { self.viewing = nil }
+    }
+
     private func load() async {
         if let given {
-            assets = given.timelineOrdered()
-            revision &+= 1
-            loaded = true
+            applySearch(given)
             return
         }
         do {
             let fresh: [Asset]
             switch source {
-            case .library:
+            case .library, .screenshots:
                 loaded = true
                 return
             case .special(.favorites): fresh = try await client.collection("/library/favorites")

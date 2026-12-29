@@ -20,6 +20,7 @@ struct MacServerView: View {
     @State private var cacheChoice: Int64 = MediaStore.chosenBudget ?? 0
     /// A video starts over at its end; off, it stops there with a play button.
     @AppStorage(VideoBar.loopKey) private var loopVideos = false
+    @AppStorage("showScreenshotsInLibrary") private var showScreenshots = true
     /// The size the grids open with (a pinch or ⌘+ and ⌘− still change it).
     @AppStorage(GridZoom.defaultKey) private var gridZoom = GridZoom.standard
 
@@ -233,6 +234,9 @@ struct MacServerView: View {
                 .labelsHidden()
                 .fixedSize()
             }
+            Toggle("Show screenshots in Library", isOn: $showScreenshots)
+                .toggleStyle(.switch)
+                .controlSize(.small)
             LabeledContent("Loop videos") {
                 Toggle("Loop videos", isOn: $loopVideos)
                     .labelsHidden()

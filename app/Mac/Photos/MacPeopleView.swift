@@ -61,11 +61,15 @@ struct MacPeopleView: View {
     }
 
     private func hide(_ person: Person) {
+        model.photoIndex.clear()
         persons.removeAll { $0.id == person.id }
         PeopleMemo.people = persons
         split = Self.split(persons)
         Task {
-            do { try await model.library.client.setPersonHidden(person.id, true) } catch { await load() }
+            do {
+                try await model.library.client.setPersonHidden(person.id, true)
+                await model.photoIndex.refresh(model.library, force: true)
+            } catch { await load() }
         }
     }
 
@@ -76,6 +80,9 @@ struct MacPeopleView: View {
     private func load() async {
         if let fresh = try? await model.library.client.persons() {
             persons = fresh
+            if PeopleMemo.people != fresh || !model.photoIndex.ready {
+                await model.photoIndex.refresh(model.library, force: true)
+            }
             PeopleMemo.people = fresh
             split = Self.split(fresh)
         }

@@ -48,6 +48,7 @@ final class AppModel {
 
     let session = Session()
     let library = Library()
+    let photoIndex = MacLibraryIndex()
     /// The albums for the sidebar and the Add to Album menu.
     var albums: [Album] = []
     /// A connect link waiting for the owner's yes (`atlas://connect`).
@@ -62,6 +63,7 @@ final class AppModel {
     func start() async {
         guard session.activeSessionKey != startedKey else { return }
         startedKey = session.activeSessionKey
+        photoIndex.clear()
         Machine.shared.reset()
         let wasDemo = library.client.isDemo
         guard session.isConnected else {
@@ -93,6 +95,7 @@ final class AppModel {
             Task { await self.library.refresh() }
             ThumbFill.shared.resume()
         }
+        await photoIndex.refresh(library)
         _ = await (probe, albums)
     }
 
@@ -121,6 +124,7 @@ final class AppModel {
     func refresh() async {
         guard session.isConnected, !session.isDemoMode else { return }
         await library.refresh()
+        await photoIndex.refresh(library)
         buildTiles()
         await loadAlbums()
         ThumbFill.shared.resume()
