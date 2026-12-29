@@ -103,9 +103,14 @@ scripts/release-mac.sh --adhoc --arch arm64 v0.6.0-local
 
 Built to the macOS Human Interface Guidelines:
 
-- **One window per ⌘N**, a split view: the sidebar (Photos, Albums,
-  Utilities, Files, atlas) restores its selection on relaunch; the content;
-  an **inspector** with the photo's info, map and people (⌘I).
+- **One window per ⌘N**. Each window remembers its sidebar selection.
+  Files sits below Library. Open the inspector (⌘I) for photo details.
+- **People** keeps the list alongside the Library grid. Select a person
+  to search only their photos. Named people can match locally as you type
+  once the index loads. The server supplies additional results.
+- **Screenshots** groups likely captures. Turn off View > Show Screenshots
+  in Library to hide those items from the timeline. They stay in the
+  Screenshots album. Detection can miss renamed or cropped images.
 - **The menu bar has every command**, with shortcuts: File (New Album ⌥⌘N,
   New Folder ⇧⌘N, Upload Files ⇧⌘I, Export Originals ⇧⌘E), Image (Favorite,
   Add to Album ⌃⌘A, Share as Link ⇧⌘L, Archive, Lock ⌃⌘L, Delete ⌘⌫), View
@@ -113,7 +118,7 @@ Built to the macOS Human Interface Guidelines:
   (Library ⌘1 … Server ⌘7), Window (Terminal ⌥⌘T). Toolbars and context
   menus repeat them; unavailable items are disabled, not hidden.
 - **The photo grid** is one view drawing a recycled pool of Core Animation
-  layers (no view per cell). It never shows a blank cell: from the pinned
+  layers (no view per cell). From the pinned
   WebP thumbnails (5 ms to decode) the Mac makes its own **grid tiles**
   once, in the background (`Photos/Model/Cache/GridTiles.swift`, shared
   with the iPhone, ~1 GB for 26,000 photos): a 64 px mini of every photo in one memory-mapped file, shown the
