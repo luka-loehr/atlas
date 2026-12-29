@@ -363,3 +363,64 @@ pub async fn download(
     )
     .await
 }
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+    use crate::{App, progress};
+    use std::sync::Arc;
+    use tokio::sync::{Mutex, Notify, Semaphore};
+
+    #[tokio::test]
+    async fn list_and_detail_follow_a_custom_job() {
+        let id = "0".repeat(32);
+        let mut job = Job::create(
+            id.clone(),
+            "owner".into(),
+            &json!({"kind":"shell","entry":"run.sh"}),
+            None,
+            8192,
+        )
+        .unwrap();
+        let other = Job::create(
+            "1".repeat(32),
+            "other".into(),
+            &json!({"kind":"shell","entry":"run.sh"}),
+            None,
+            8192,
+        )
+        .unwrap();
+        let s = Arc::new(App {
+            config: serde_json::from_value(
+                json!({"listen":"127.0.0.1:8790","image":"test","root":"/unused","clients":[]}),
+            )
+            .unwrap(),
+            queue: Mutex::new(Queue::from([
+                (id.clone(), job.clone()),
+                (other.id.clone(), other),
+            ])),
+            wake: Notify::new(),
+            uploads: Arc::new(Semaphore::new(1)),
+            capacity: 8192,
+            metrics: Mutex::new(json!({})),
+            admission: Mutex::default(),
+        });
+        let owner = || Extension("owner".to_string());
+        let Json(items) = list(State(s.clone()), owner()).await;
+        assert_eq!(items.len(), 1);
+        assert!(items[0]["queue_position"].is_number());
+        assert_eq!(items[0]["admission_wait_reason"], "scheduler_starting");
+        job.status = "running".into();
+        progress::apply(&mut job,br#"ATLAS_PROGRESS {"phase":"render","first":601,"last":1200,"completed":143,"total":600,"last_verified_frame":743,"elapsed_s":303,"seq":17}"#,123);
+        s.queue.lock().await.insert(id.clone(), job);
+        let Json(items) = list(State(s.clone()), owner()).await;
+        let Json(detail) = status(State(s), owner(), Path(id)).await.ok().unwrap();
+        for v in [&items[0], &detail] {
+            assert!(v["queue_position"].is_null());
+            assert!(v["admission_wait_reason"].is_null());
+            assert_eq!(v["progress"], "render 143/600");
+            assert_eq!(v["structured_progress"]["last_verified_frame"], 743);
+            assert_eq!(v["progress_updated_at"], 123);
+        }
+    }
+}
