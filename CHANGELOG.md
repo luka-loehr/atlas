@@ -4,6 +4,9 @@ All notable changes to Atlas are documented in this file.
 
 ## [Unreleased]
 
+### Rendering and phone automation
+- Both APIs reopen their listeners when Tailscale recreates its Linux network interface. Running jobs and phone leases stay in the same process. Clients can reconnect once the configured address returns.
+
 ## [0.11.0] - 2026-12-29
 
 ### Rendering
