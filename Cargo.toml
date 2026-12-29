@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/common", "crates/core", "crates/server", "crates/ml", "crates/cli", "crates/render", "crates/phone"]
+members = ["crates/common", "crates/core", "crates/server", "crates/ml", "crates/cli", "crates/render", "crates/phone", "crates/tailnet"]
 # `cargo build` on the Mac builds the server and the CLI; atlas-ml links
 # llama.cpp with CUDA and is built on the server (`cargo build -p atlas-ml`).
-default-members = ["crates/common", "crates/server", "crates/cli", "crates/render", "crates/phone"]
+default-members = ["crates/common", "crates/server", "crates/cli", "crates/render", "crates/phone", "crates/tailnet"]
 
 [workspace.package]
 version = "0.11.0"

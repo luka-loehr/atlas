@@ -7,6 +7,7 @@ mod scheduler;
 mod worker;
 
 use anyhow::{Context, Result, ensure};
+use atlas_tailnet::is_tailnet as tailnet;
 use axum::{Router, routing::get};
 use model::{GIB, Queue};
 use serde::Deserialize;
@@ -66,9 +67,6 @@ fn blender() -> PathBuf {
     "/opt/blender".into()
 }
 
-fn tailnet(ip: Ipv4Addr) -> bool {
-    u32::from(ip) >> 22 == u32::from(Ipv4Addr::new(100, 64, 0, 0)) >> 22
-}
 impl Config {
     fn client(&self, owner: &str) -> Option<&Client> {
         self.clients.iter().find(|c| c.owner == owner)
@@ -166,16 +164,7 @@ async fn main() -> Result<()> {
         .context("usage: atlas-renderd CONFIG.json")?;
     let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
     config.validate()?;
-    let addr = config.listen;
-    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
-    socket.set_reuse_address(true)?;
-    socket.set_nonblocking(true)?;
-    #[cfg(target_os = "linux")]
-    socket.bind_device(Some(b"tailscale0"))?;
-    ensure!(cfg!(target_os = "linux"), "the worker requires Linux");
-    socket.bind(&addr.into())?;
-    socket.listen(128)?;
-    let listener = tokio::net::TcpListener::from_std(socket.into())?;
+    let listener = atlas_tailnet::Listener::bind(config.listen, 128)?;
     let q = model::load(&config.root)?;
     let gpu = worker::gpu().await?;
     let capacity = gpu.total.saturating_sub(config.reserve_mib);
@@ -191,13 +180,7 @@ async fn main() -> Result<()> {
     });
     scheduler::recover(&state).await?;
     let schedule = scheduler::run(state.clone());
-    let server = async {
-        axum::serve(
-            listener,
-            router(state).into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-    };
+    let server = listener.serve(router(state));
     tokio::select! {r=schedule=>r,r=server=>Ok(r?)}
 }
 

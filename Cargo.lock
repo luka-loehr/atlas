@@ -215,13 +215,13 @@ name = "atlas-phoned"
 version = "0.11.0"
 dependencies = [
  "anyhow",
+ "atlas-tailnet",
  "axum",
  "futures-util",
  "rand 0.9.5",
  "serde",
  "serde_json",
  "sha2",
- "socket2",
  "subtle",
  "tokio",
  "tokio-util",
@@ -233,6 +233,7 @@ name = "atlas-renderd"
 version = "0.11.0"
 dependencies = [
  "anyhow",
+ "atlas-tailnet",
  "axum",
  "base64 0.23.1",
  "futures-util",
@@ -241,7 +242,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "socket2",
  "subtle",
  "tokio",
  "tokio-util",
@@ -292,6 +292,15 @@ dependencies = [
  "tracing-subscriber",
  "webp",
  "zip",
+]
+
+[[package]]
+name = "atlas-tailnet"
+version = "0.11.0"
+dependencies = [
+ "axum",
+ "socket2",
+ "tokio",
 ]
 
 [[package]]

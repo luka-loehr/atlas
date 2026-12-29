@@ -1,12 +1,7 @@
 //! Bind each scoped credential to the source seen on the Tailscale interface.
 use axum::http::{HeaderMap, header};
 use sha2::{Digest, Sha256};
-use std::net::Ipv4Addr;
 use subtle::ConstantTimeEq;
-
-pub fn tailnet(ip: Ipv4Addr) -> bool {
-    u32::from(ip) >> 22 == u32::from(Ipv4Addr::new(100, 64, 0, 0)) >> 22
-}
 
 fn bearer_hash(headers: &HeaderMap) -> Option<String> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();

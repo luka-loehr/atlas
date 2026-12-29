@@ -1,0 +1,12 @@
+[package]
+name = "atlas-tailnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Linux tailnet HTTP listener shared by the Atlas render and phone services"
+
+[dependencies]
+axum = "0.8"
+socket2 = { version = "0.6", features = ["all"] }
+tokio.workspace = true

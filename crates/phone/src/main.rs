@@ -68,7 +68,7 @@ fn package(value: &str) -> bool {
 impl Config {
     fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.listen,SocketAddr::V4(a) if auth::tailnet(*a.ip()) && a.port()!=0),
+            matches!(self.listen,SocketAddr::V4(a) if atlas_tailnet::is_tailnet(*a.ip()) && a.port()!=0),
             "listen on a Tailscale IPv4 address"
         );
         ensure!(
@@ -100,7 +100,7 @@ impl Config {
             ensure!(
                 identifier(&c.owner)
                     && owners.insert(&c.owner)
-                    && auth::tailnet(c.ip)
+                    && atlas_tailnet::is_tailnet(c.ip)
                     && c.sha256.len() == 64
                     && c.sha256
                         .bytes()
@@ -196,24 +196,10 @@ async fn main() -> Result<()> {
     if check_only {
         return Ok(());
     }
-    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
-    socket.set_reuse_address(true)?;
-    socket.set_nonblocking(true)?;
-    #[cfg(target_os = "linux")]
-    socket.bind_device(Some(b"tailscale0"))?;
-    ensure!(cfg!(target_os = "linux"), "phone service requires Linux");
-    socket.bind(&config.listen.into())?;
-    socket.listen(64)?;
-    let listener = tokio::net::TcpListener::from_std(socket.into())?;
+    let listener = atlas_tailnet::Listener::bind(config.listen, 64)?;
     let state = App::new(config, Adb::from_env()?);
     let monitor = state.clone().monitor();
-    let server = async {
-        axum::serve(
-            listener,
-            router(state).into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-    };
+    let server = listener.serve(router(state));
     tokio::select! {
         r=server=>Ok(r?),
         _=monitor=>anyhow::bail!("phone monitor stopped")
