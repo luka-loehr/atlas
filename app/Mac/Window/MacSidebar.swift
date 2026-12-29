@@ -64,29 +64,41 @@ struct MacSidebar: View {
     }
 
     private var list: some View {
-        // while a search shows, no album is selected, so a click on any of
-        // them (also the one that was open) clears the search and opens it
-        return List(selection: Binding(
-            get: { window.isSearching ? nil : window.sidebar },
-            set: { item in
-                window.search = ""
-                window.sidebar = item
-            })) {
-            Section("Albums", isExpanded: $albumsExpanded) {
-                row(.screenshots)
-                ForEach(model.userAlbums) { album in
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Button {
+                    albumsExpanded.toggle()
+                } label: {
                     HStack {
-                        Label(album.title, systemImage: "rectangle.stack").lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(album.count, format: .number)
-                            .monospacedDigit()
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
+                        Text("Albums")
+                        Spacer()
+                        Image(systemName: albumsExpanded ? "chevron.down" : "chevron.right")
                     }
-                        .sidebarLine()
-                        .tag(SidebarItem.album(album.id))
-                        .listItemTint(dropTarget == album.id ? .accentColor : nil)
+                    .font(.headline).foregroundStyle(.secondary)
+                    .padding(.horizontal, 16).frame(height: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if albumsExpanded {
+                    row(.screenshots)
+                    ForEach(model.userAlbums) { album in
+                        let selected = !window.isSearching && window.sidebar == .album(album.id)
+                        Button {
+                            window.search = ""
+                            window.sidebar = .album(album.id)
+                        } label: {
+                            HStack {
+                                Label(album.title, systemImage: "rectangle.stack").lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(album.count, format: .number)
+                                    .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize()
+                            }
+                            .sidebarLine()
+                            .background(selected || dropTarget == album.id ? Color.gray.opacity(0.23) : Color.clear)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                         .contextMenu {
                             if model.library.sharing {
                                 Button("Share Album as Link…") { window.sidebar = .album(album.id) }
@@ -100,23 +112,22 @@ struct MacSidebar: View {
                             set: { dropTarget = $0 ? album.id : (dropTarget == album.id ? nil : dropTarget) })) { providers in
                             drop(providers, on: album)
                         }
+                    }
+                    Button { newAlbum = true } label: {
+                        Label("New Album…", systemImage: "plus")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .sidebarLine()
                 }
-                Button { newAlbum = true } label: {
-                    Label("New Album…", systemImage: "plus")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .sidebarLine()
-            }
-            Section("Utilities") {
+                Text("Utilities").font(.headline).foregroundStyle(.secondary)
+                    .padding(.horizontal, 16).frame(height: 32)
                 row(.special(.archive))
                 row(.special(.locked))
                 row(.special(.trash))
                 row(.filesTrash)
             }
         }
-        .listStyle(.sidebar)
-        .contentMargins(.horizontal, 0, for: .scrollContent)
         .slimScrollIndicator()
         .albumNameAlert("Rename Album", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
                         initial: renaming?.title ?? "") { title in
@@ -137,7 +148,7 @@ struct MacSidebar: View {
     }
 
     private func row(_ item: SidebarItem) -> some View {
-        Label(item.title, systemImage: item.symbol).sidebarLine().tag(item)
+        FixedRow(item: item)
     }
 
     private func change(_ op: @escaping () async throws -> Void) {
@@ -227,8 +238,6 @@ private extension View {
             .frame(minHeight: 32)
             .contentShape(.rect)
             .overlay(alignment: .bottom) { Divider() }
-            .listRowInsets(EdgeInsets())
-            .listRowSeparator(.hidden)
     }
 }
 

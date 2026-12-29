@@ -38,6 +38,7 @@ struct MacPhotoGrid: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = ToolbarInsetScrollView()
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.hasVerticalScroller = false
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -76,13 +77,22 @@ struct MacPhotoGrid: NSViewRepresentable {
 /// toolbar; with the system's automatic insets the photos never reached
 /// the top edge.)
 final class ToolbarInsetScrollView: NSScrollView {
+    private var insetPending = false
+
     override func layout() {
         super.layout()
-        guard let window, let content = window.contentView else { return }
-        let toolbar = max(content.bounds.height - window.contentLayoutRect.height, 0)
-        if contentInsets.top != toolbar {
-            automaticallyAdjustsContentInsets = false
-            contentInsets = NSEdgeInsets(top: toolbar, left: 0, bottom: 0, right: 0)
+        guard !insetPending, let height = barHeight, abs(contentInsets.top - height) >= 0.5 else { return }
+        insetPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.insetPending = false
+            guard let height = self.barHeight, abs(self.contentInsets.top - height) >= 0.5 else { return }
+            self.contentInsets = NSEdgeInsets(top: height, left: 0, bottom: 0, right: 0)
         }
+    }
+
+    private var barHeight: CGFloat? {
+        guard let window, let content = window.contentView else { return nil }
+        return max(0, content.bounds.height - window.contentLayoutRect.height).rounded()
     }
 }

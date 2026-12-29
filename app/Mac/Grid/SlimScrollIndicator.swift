@@ -10,18 +10,38 @@ extension View {
 
 private struct ScrollAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor { Anchor() }
-    func updateNSView(_ view: Anchor, context: Context) { view.needsLayout = true }
+    func updateNSView(_ view: Anchor, context: Context) { view.scheduleInstall() }
 
     final class Anchor: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+        private var scheduled = false
+        private weak var installed: NSScrollView?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            needsLayout = true
+            installed = nil
+            scheduleInstall()
         }
 
         override func layout() {
             super.layout()
+            scheduleInstall()
+        }
+
+        // SwiftUI can still be resolving safe areas during layout. Defer
+        // changes to the view hierarchy until that pass has completed.
+        func scheduleInstall() {
+            guard !scheduled, installed == nil, window != nil else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scheduled = false
+                self.install()
+            }
+        }
+
+        private func install() {
             guard window != nil, !bounds.isEmpty else { return }
             // Only match a scroll view in this pane, even in a split window.
             let center = NSPoint(x: bounds.midX, y: bounds.midY)
@@ -36,6 +56,7 @@ private struct ScrollAnchor: NSViewRepresentable {
             var parent = superview
             while let node = parent {
                 if let scroll = match(node), scroll.documentView != nil {
+                    installed = scroll
                     SlimScrollIndicator.attach(to: scroll)
                     return
                 }
