@@ -26,6 +26,7 @@ struct MacPhotoGrid: NSViewRepresentable {
     @Binding var selection: Set<String>
     /// The library opens at its end, on the newest photos (like Photos).
     var startAtEnd = false
+    var personID: Int64?
     /// A request to bring a photo into view (the one the viewer closed on).
     var reveal: String?
     var onOpen: (Asset) -> Void
@@ -64,9 +65,11 @@ struct MacPhotoGrid: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let grid = scroll.documentView as? PhotoGridView else { return }
+        let switched = grid.host?.personID != personID
         grid.host = self
-        if grid.revision != revision {
+        if switched || grid.revision != revision {
             grid.load(assets, revision: revision, selection: selection, startAtEnd: startAtEnd)
+            if switched { grid.scrollToEnd() }
         }
         if grid.cellSize != cellSize { grid.resize(to: cellSize) }
         grid.sync(selection)

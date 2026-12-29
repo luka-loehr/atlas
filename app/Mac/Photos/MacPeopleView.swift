@@ -22,21 +22,23 @@ struct MacPeopleView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if let person = current {
-                PeopleList(humans: humans, pets: pets, selected: person.id,
-                           onOpen: { window.open($0) },
-                           onRename: { newName = $0.name ?? ""; renaming = $0 },
-                           onHide: hide)
-                    .frame(width: window.columns == .detailOnly ? 292 : 270)
-                Divider().ignoresSafeArea(edges: .top)
-                PersonPhotos(person: person, query: window.search.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .id(person.id)
-            } else if loaded {
-                ContentUnavailableView("No People", systemImage: "person.crop.circle")
-            } else {
-                ProgressView()
+        GeometryReader { bounds in
+            HStack(spacing: 0) {
+                if let person = current {
+                    PeopleList(humans: humans, pets: pets, selected: person.id,
+                               onOpen: { window.open($0) },
+                               onRename: { newName = $0.name ?? ""; renaming = $0 },
+                               onHide: hide)
+                        .frame(width: floor(bounds.size.width / 3))
+                    Divider().ignoresSafeArea(edges: .top)
+                    PersonPhotos(person: person, query: window.search.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else if loaded {
+                    ContentUnavailableView("No People", systemImage: "person.crop.circle")
+                } else {
+                    ProgressView()
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("")
         .onChange(of: current, initial: true) { old, person in

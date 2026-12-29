@@ -29,6 +29,8 @@ struct MacPhotoBrowser: View {
     @State private var assets: [Asset] = []
     @State private var revision = 0
     @State private var loaded = false
+    @State private var displayedPerson: Int64?
+    @State private var personFailed = false
     @State private var selection: Set<String> = []
     /// The photo the viewer shows; nil while the grid is up.
     @State private var viewing: String?
@@ -160,6 +162,24 @@ struct MacPhotoBrowser: View {
                 }
             }
             .overlay(alignment: .topLeading) {
+                if case .person(let person) = source, viewing == nil, selection.isEmpty {
+                    HStack(spacing: 7) {
+                        FaceCircle(library: library, person: person)
+                            .frame(width: 26, height: 26)
+                        Text(person.displayName)
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
+                    .padding(.leading, 4)
+                    .padding(.trailing, 12)
+                    .frame(minHeight: 34)
+                    .glassEffect(.regular, in: .capsule)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(person.displayName)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(12)
+                    .allowsHitTesting(false)
+                }
                 if libraryHeader {
                     LibraryTitle(viewport: viewport, fallback: countText, clearance: window.topLeadingClearance)
                 }
@@ -170,7 +190,9 @@ struct MacPhotoBrowser: View {
     /// The grid, or the viewer over it.
     private var photos: some View {
         ZStack {
-            if shown.isEmpty {
+            if personFailed {
+                ServerUnavailableView()
+            } else if shown.isEmpty {
                 if source == .screenshots && !model.photoIndex.ready && !model.session.isDemoMode {
                     if model.photoIndex.failed {
                         ServerUnavailableView()
@@ -184,7 +206,7 @@ struct MacPhotoBrowser: View {
                 MacPhotoGrid(assets: shown, revision: shownRevision, cellSize: GridZoom.sizes[window.zoom],
                              // every grid reads like the library: oldest at the top,
                              // opened at the newest end
-                             selection: $selection, startAtEnd: true, reveal: reveal,
+                             selection: $selection, startAtEnd: true, personID: displayedPerson, reveal: reveal,
                              onOpen: { open($0) },
                              menu: { contextMenu($0) },
                              onTopIndex: { i in
@@ -242,29 +264,6 @@ struct MacPhotoBrowser: View {
         if let pills, viewing == nil, selection.isEmpty {
             ToolbarItem(placement: .navigation) { pills }
                 .sharedBackgroundVisibility(.hidden)
-        }
-        // whose photos these are: their face and name in a pill of its own
-        // beside the back button, like a search's pills
-        if case .person(let person) = source, viewing == nil, selection.isEmpty {
-            ToolbarSpacer(.fixed, placement: .navigation)
-            ToolbarItem(placement: .navigation) {
-                HStack(spacing: 7) {
-                    FaceCircle(library: library, person: person)
-                        .frame(width: 26, height: 26)
-                    Text(person.displayName)
-                        .font(.headline)
-                        .lineLimit(1)
-                }
-                .padding(.leading, 4)
-                .padding(.trailing, 12)
-                .frame(minHeight: 34)
-                // its own glass, not the back button's: a pill like a search's
-                .glassEffect(.regular, in: .capsule)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(person.displayName)
-                .accessibilityAddTraits(.isHeader)
-            }
-            .sharedBackgroundVisibility(.hidden)
         }
         if viewing != nil, window.viewerChrome {
             ToolbarItem(placement: .navigation) {
@@ -451,6 +450,20 @@ struct MacPhotoBrowser: View {
     }
 
     private func load() async {
+        if case .person(let person) = source {
+            personFailed = false
+            if displayedPerson != person.id {
+                selection.removeAll()
+                viewing = nil
+                reveal = nil
+                displayedPerson = person.id
+            }
+            if given == nil, let ids = model.photoIndex.ids(for: person.id), library.loaded {
+                let local = library.assets.filter { ids.contains($0.id) }
+                if !local.isEmpty { applySearch(local) }
+                if local.count == ids.count && !local.isEmpty { return }
+            }
+        }
         if let given {
             applySearch(given)
             return
@@ -470,13 +483,17 @@ struct MacPhotoBrowser: View {
             case .person(let person): fresh = try await client.personAssets(person.id)
             case .search: fresh = []
             }
+            guard !Task.isCancelled else { return }
             let ordered = fresh.timelineOrdered()
             if ordered != assets {
                 assets = ordered
                 revision &+= 1
                 selection.formIntersection(Set(ordered.map(\.id)))
             }
-        } catch {}
+        } catch {
+            guard !Task.isCancelled else { return }
+            if case .person = source { personFailed = true }
+        }
         loaded = true
     }
 

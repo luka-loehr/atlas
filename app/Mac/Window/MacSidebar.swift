@@ -17,7 +17,7 @@ struct MacSidebar: View {
         // a stack, not insets on the list: the list only gets the space
         // between the fixed rows, so nothing scrolls under them
         VStack(spacing: 0) {
-            VStack(spacing: 1) {
+            VStack(spacing: 0) {
                 FixedRow(item: .library)
                 FixedRow(item: .files)
                 FixedRow(item: .people)
@@ -27,7 +27,7 @@ struct MacSidebar: View {
             .padding(.top, 4)
             .padding(.bottom, 6)
             list
-            VStack(spacing: 1) {
+            VStack(spacing: 0) {
                 Divider().padding(.bottom, 6)
                 if model.session.isDemoMode {
                     Button {
@@ -185,7 +185,7 @@ struct MacSidebar: View {
 }
 
 /// A sidebar row that stays put while the albums scroll: drawn like the
-/// list's own rows (accent icon, the selection a filled rounded rectangle)
+/// list's own rows (accent icon, full-width selection)
 /// and selecting through the same binding.
 private struct FixedRow: View {
     let item: SidebarItem
@@ -212,19 +212,18 @@ private struct FixedRow: View {
             // as tall and as large as the list's rows (32 pt apart)
             .font(.system(size: 14))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .frame(height: 31)
+            .padding(.horizontal, 18)
+            .frame(height: 32)
             .background {
-                RoundedRectangle(cornerRadius: 8)
+                Rectangle()
                     .fill(selected ? AnyShapeStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
                           : AnyShapeStyle(hovering ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear)))
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
         .overlay(alignment: .bottom) {
-            if item != .server { Divider() }
+            if item != .server { RowSeparator() }
         }
         .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -237,7 +236,7 @@ private extension View {
             .padding(.horizontal, 18)
             .frame(minHeight: 32)
             .contentShape(.rect)
-            .overlay(alignment: .bottom) { Divider() }
+            .overlay(alignment: .bottom) { RowSeparator() }
     }
 }
 
@@ -248,5 +247,17 @@ private extension NSItemProvider {
                 if let error { cont.resume(throwing: error) } else { cont.resume(returning: data) }
             }
         }
+    }
+}
+
+/// A Divider in an overlay can inherit the enclosing split's horizontal axis.
+struct RowSeparator: View {
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Rectangle().fill(Color(nsColor: .separatorColor))
+            .frame(height: 1 / scale)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

@@ -24,7 +24,7 @@ struct PeopleList: View {
                 }
             }
             .slimScrollIndicator()
-            .overlay(alignment: .top) { Divider() }
+            .overlay(alignment: .top) { RowSeparator() }
             .onChange(of: selected, initial: true) { _, id in
                 if let id { reader.scrollTo(id) }
             }
@@ -53,7 +53,7 @@ struct PeopleList: View {
             }
             .buttonStyle(.plain)
             .background(active ? Color.gray.opacity(0.23) : Color.clear)
-            .overlay(alignment: .bottom) { Divider() }
+            .overlay(alignment: .bottom) { RowSeparator() }
             .accessibilityAddTraits(active ? .isSelected : [])
             .contextMenu {
                 Button("Rename…") { onRename(person) }
@@ -68,6 +68,8 @@ struct PersonPhotos: View {
     let person: Person
     let query: String
     @Environment(AppModel.self) private var model
+    private struct Request: Equatable { let id: Int64; let query: String }
+    @State private var resultOwner: Int64?
     @State private var found: PhotoClient.SearchResult?
     @State private var failed = false
     @State private var revision = 0
@@ -76,7 +78,7 @@ struct PersonPhotos: View {
         Group {
             if query.isEmpty {
                 MacPhotoBrowser(source: .person(person))
-            } else if let found {
+            } else if resultOwner == person.id, let found {
                 if found.items.isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else {
@@ -90,9 +92,10 @@ struct PersonPhotos: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: query) {
+        .task(id: Request(id: person.id, query: query)) {
             failed = false
-            found = nil
+            if query.isEmpty || resultOwner != person.id { found = nil }
+            resultOwner = person.id
             guard !query.isEmpty else { return }
             let library = model.library
             let client = library.client
@@ -116,7 +119,7 @@ struct PersonPhotos: View {
                 found = answer
                 revision &+= 1
             } catch {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled { found = nil; failed = true }
             }
         }
     }
