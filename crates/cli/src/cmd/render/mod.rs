@@ -180,6 +180,22 @@ pub fn run(args: &[String]) {
     run_async(exec(cli));
 }
 
+fn wait_message(state: &str, job: &Value) -> String {
+    let mut message = state.to_owned();
+    if state == "queued" {
+        if let Some(position) = job["queue_position"].as_u64() {
+            message.push_str(&format!(" #{position}"));
+        }
+        if let Some(reason) = job["admission_wait_reason"].as_str() {
+            message.push_str(&format!(" ({})", reason.replace('_', " ")));
+        }
+    } else if let Some(progress) = job["progress"].as_str() {
+        message.push(' ');
+        message.push_str(progress);
+    }
+    message
+}
+
 async fn wait(client: &Render, id: &str, json: bool) -> Result<()> {
     let mut previous = String::new();
     loop {
@@ -187,12 +203,7 @@ async fn wait(client: &Render, id: &str, json: bool) -> Result<()> {
         let state = job["status"].as_str().context("missing job status")?;
         match state {
             "queued" | "running" | "cancelling" => {
-                let progress = &job["progress"];
-                let update = if progress.is_null() {
-                    state.to_owned()
-                } else {
-                    format!("{state} {progress}")
-                };
+                let update = wait_message(state, &job);
                 if !json && previous != update {
                     eprintln!("{}", sanitize_for_tty(&update));
                     previous = update;
@@ -265,6 +276,23 @@ async fn exec(cli: Cli) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_handles_old_and_new_status() {
+        assert_eq!(wait_message("queued", &json!({})), "queued");
+        assert_eq!(
+            wait_message(
+                "queued",
+                &json!({"queue_position":2,"admission_wait_reason":"gpu_memory"})
+            ),
+            "queued #2 (gpu memory)"
+        );
+        assert_eq!(
+            wait_message("running", &json!({"progress":"render 143/600"})),
+            "running render 143/600"
+        );
+    }
+
     use clap::CommandFactory;
 
     #[test]
