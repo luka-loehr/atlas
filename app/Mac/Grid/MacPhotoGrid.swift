@@ -36,10 +36,20 @@ struct MacPhotoGrid: NSViewRepresentable {
     var onFavoriteKey: () -> Void = {}
     var onZoom: (Int) -> Void = { _ in }
 
+    // A scrollable document can be hundreds of thousands of points tall.
+    // Only the viewport participates in split-view sizing.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        let size = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 640, height: 480))
+        return CGSize(width: size.width.isFinite ? size.width : 100_000,
+                      height: size.height.isFinite ? size.height : 100_000)
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = ToolbarInsetScrollView()
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.hasVerticalScroller = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.verticalScroller?.isHidden = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         let grid = PhotoGridView()
@@ -77,6 +87,10 @@ struct MacPhotoGrid: NSViewRepresentable {
 /// toolbar; with the system's automatic insets the photos never reached
 /// the top edge.)
 final class ToolbarInsetScrollView: NSScrollView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
     private var insetPending = false
 
     override func layout() {
