@@ -38,7 +38,7 @@ struct MacRootView: View {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     ?? parts.first?.trimmingCharacters(in: .whitespacesAndNewlines)
                     ?? ""
-                if window.sidebar?.searchesFiles == true {
+                if window.sidebar?.searchesFiles == true || window.sidebar == .people {
                     window.sidebar = .library
                 }
                 if !q.isEmpty {
@@ -83,6 +83,15 @@ struct MacRootView: View {
         }
     }
 
+    private var searchPrompt: String {
+        if window.sidebar?.searchesFiles == true { return "Search Files" }
+        if window.sidebar == .people {
+            if let person = window.peoplePath.last { return "Search in " + person.displayName + "’s photos" }
+            return "Search photos"
+        }
+        return searchExample
+    }
+
     private var split: some View {
         NavigationSplitView(columnVisibility: Bindable(window).columns) {
             MacSidebar(newAlbum: $newAlbum)
@@ -94,7 +103,7 @@ struct MacRootView: View {
         // on the iPhone
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .searchable(text: $window.search, placement: .toolbar,
-                    prompt: window.sidebar?.searchesFiles == true ? "Search Files" : searchExample)
+                    prompt: searchPrompt)
         .searchFocused($searchFocused)
         .task(id: session.activeSessionKey) {
             #if DEBUG
@@ -135,7 +144,7 @@ struct MacRootView: View {
     private var detail: some View {
         let item = window.sidebar ?? .library
         Group {
-            if window.isSearching {
+            if window.isSearching && item != .people {
                 if item.searchesFiles {
                     MacDriveSearch(query: window.search).id(model.library.host)
                 } else {
@@ -148,7 +157,7 @@ struct MacRootView: View {
                 case .screenshots:
                     MacPhotoBrowser(source: .screenshots)
                 case .people:
-                    MacPeopleView()
+                    MacPeopleView().id(session.activeSessionKey)
                 case .special(let kind):
                     MacPhotoBrowser(source: .special(kind))
                 case .album(let id):
@@ -170,7 +179,7 @@ struct MacRootView: View {
                 }
             }
         }
-        .id(window.isSearching ? "search" : String(describing: item))
+        .id(window.isSearching && item != .people ? "search" : String(describing: item))
     }
 
     private func restore() {

@@ -182,7 +182,7 @@ private struct FixedRow: View {
     @Environment(\.appearsActive) private var active
     @State private var hovering = false
 
-    private var selected: Bool { (window.sidebar ?? .library) == item && !window.isSearching }
+    private var selected: Bool { (window.sidebar ?? .library) == item && (!window.isSearching || item == .people) }
 
     var body: some View {
         Button {

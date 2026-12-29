@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Everyone atlas recognized, as faces; a person opens their photos.
+/// Keep the people column visible while browsing a selection.
 struct MacPeopleView: View {
     @Environment(AppModel.self) private var model
     @Environment(MacWindowState.self) private var window
@@ -11,46 +11,46 @@ struct MacPeopleView: View {
     @State private var changeFailed = false
     @State private var showHidden = false
 
-    private var size: CGFloat { max(90, GridZoom.sizes[window.zoom]) }
+
     /// Split once per load, not filtered on every update of the page.
     private var humans: [Person] { split.humans }
     private var pets: [Person] { split.pets }
     @State private var split = (humans: [Person](), pets: [Person]())
 
+    private var current: Person? {
+        persons.first { $0.id == window.peoplePath.last?.id } ?? humans.first ?? pets.first ?? persons.first
+    }
+
     var body: some View {
-        @Bindable var window = window
-        NavigationStack(path: $window.peoplePath) {
-            Group {
-                if persons.isEmpty && loaded {
-                    ContentUnavailableView("No People", systemImage: "person.crop.circle",
-                                           description: Text("People appear here once atlas has recognized faces."))
-                } else {
-                    PeopleGrid(library: model.library, humans: humans, pets: pets, size: size,
-                               onOpen: { window.peoplePath.append($0) },
-                               onRename: { newName = $0.name ?? ""; renaming = $0 },
-                               onHide: { hide($0) })
-                        .ignoresSafeArea(edges: .top)
-                }
+        HStack(spacing: 0) {
+            if let person = current {
+                PeopleList(humans: humans, pets: pets, selected: person.id,
+                           onOpen: { window.open($0) },
+                           onRename: { newName = $0.name ?? ""; renaming = $0 },
+                           onHide: hide)
+                    .frame(width: window.columns == .detailOnly ? 292 : 270)
+                Divider().ignoresSafeArea(edges: .top)
+                PersonPhotos(person: person, query: window.search.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .id(person.id)
+            } else if loaded {
+                ContentUnavailableView("No People", systemImage: "person.crop.circle")
+            } else {
+                ProgressView()
             }
-            .overlay { if persons.isEmpty && !loaded { ProgressView() } }
-            .navigationTitle("People")
-            .navigationSubtitle(persons.isEmpty ? "" : "\(persons.count.formatted()) People")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Hidden People", systemImage: "eye.slash") { showHidden = true }
-                        .help("People You Hid")
-                }
+        }
+        .navigationTitle("")
+        .onChange(of: current, initial: true) { old, person in
+            if old?.id != person?.id { window.inspected = nil }
+            if window.peoplePath.last != person { window.peoplePath = person.map { [$0] } ?? [] }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Hidden People", systemImage: "eye.slash") { showHidden = true }
+                    .help("People You Hid")
             }
-            .sheet(isPresented: $showHidden) {
-                HiddenPeopleSheet(library: model.library) { Task { await load() } }
-            }
-            .navigationDestination(for: Person.self) { person in
-                MacPhotoBrowser(source: .person(person),
-                                onRename: { newName = person.name ?? ""; renaming = person })
-                    // the dialog belongs to the page on screen: on the
-                    // overview's root it only showed once back there
-                    .modifier(nameAlert)
-            }
+        }
+        .sheet(isPresented: $showHidden) {
+            HiddenPeopleSheet(library: model.library) { Task { await load() } }
         }
         .task {
             if split.humans.isEmpty { split = Self.split(persons) }

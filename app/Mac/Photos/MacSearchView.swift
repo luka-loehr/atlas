@@ -206,6 +206,10 @@ final class MacLibraryIndex {
         return names.first { $0.words.first?.hasPrefix(word) == true }?.person
     }
 
+    func ids(for person: Int64) -> Set<String>? {
+        ready ? memberships[person] : nil
+    }
+
     func preview(_ text: String, in library: Library) -> PhotoClient.SearchResult? {
         guard ready, text.count <= 512 else { return nil }
         let words = Self.words(text)

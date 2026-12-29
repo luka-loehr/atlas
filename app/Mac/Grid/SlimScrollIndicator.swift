@@ -115,7 +115,7 @@ final class SlimScrollIndicator: NSView {
         hideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(750))
             guard !Task.isCancelled, let self else { return }
-            NSAnimationContext.runAnimationGroup { context in
+            await NSAnimationContext.runAnimationGroup { context in
                 context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.28
                 self.animator().alphaValue = 0
             }

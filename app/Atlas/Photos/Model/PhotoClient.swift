@@ -301,7 +301,7 @@ struct PhotoClient: Sendable {
         _ = try? await URLSession.shared.data(for: req)
     }
 
-    func search(_ q: String) async throws -> SearchResult {
+    func search(_ q: String, person: Int64? = nil) async throws -> SearchResult {
         if isDemo { return DemoStore.shared.search(q) }
         struct R: Codable {
             let assets: AssetColumns
@@ -311,7 +311,9 @@ struct PhotoClient: Sendable {
             let transcript_snippets: [String: String]?
             let caption_snippets: [String: String]?
         }
-        let r: R = try await get("/search", query: [URLQueryItem(name: "q", value: q)])
+        var parameters = [URLQueryItem(name: "q", value: q)]
+        if let person { parameters.append(URLQueryItem(name: "person", value: String(person))) }
+        let r: R = try await get("/search", query: parameters)
         return SearchResult(
             persons: r.people ?? [],
             items: r.assets.assets,
