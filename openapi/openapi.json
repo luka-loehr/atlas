@@ -3296,6 +3296,18 @@
     "/v1/people": {
       "get": {
         "operationId": "listPeople",
+        "parameters": [
+          {
+            "description": "Include visible asset IDs by named person, person ranking and likely screenshot IDs. Ignored for hidden people.",
+            "in": "query",
+            "name": "library_index",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "People & pets list"

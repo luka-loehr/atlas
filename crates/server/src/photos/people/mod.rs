@@ -25,6 +25,8 @@ pub struct ListQuery {
     /// true: the hidden people instead (to bring someone back)
     #[serde(default)]
     hidden: bool,
+    #[serde(default)]
+    library_index: bool,
 }
 
 /// Everyone with a visible photo, unnamed clusters only from
@@ -49,10 +51,30 @@ pub async fn list(
         )
         .await?;
     let people: Vec<Value> = rows.iter().map(person_json).collect();
-    Ok(media::json_validated(
-        &headers,
-        &json!({ "people": people }),
-    ))
+    let mut payload = json!({ "people": people });
+    if q.library_index && !q.hidden {
+        let (groups, screenshots) = tokio::try_join!(
+            c.query(include_str!("library_index.sql"), &[]),
+            c.query(include_str!("screenshots.sql"), &[]),
+        )?;
+        let mut matches = serde_json::Map::new();
+        let mut order = Vec::with_capacity(groups.len());
+        for row in groups {
+            let id: i64 = row.get(0);
+            let assets: Vec<String> = row.get(1);
+            order.push(id);
+            matches.insert(id.to_string(), json!(assets));
+        }
+        payload["person_order"] = json!(order);
+        payload["matches"] = Value::Object(matches);
+        payload["screenshots"] = json!(
+            screenshots
+                .iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(media::json_validated(&headers, &payload))
 }
 
 /// People as the lists show them ([`person_json`]): each with their faces

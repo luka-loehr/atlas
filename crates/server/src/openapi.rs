@@ -715,6 +715,13 @@ pub fn spec() -> Value {
             item["parameters"] = Value::Array(parameters);
         }
     }
+    doc["paths"]["/v1/people"]["get"]["parameters"] = json!([{
+        "name": "library_index",
+        "in": "query",
+        "required": false,
+        "description": "Include visible asset IDs by named person, person ranking and likely screenshot IDs. Ignored for hidden people.",
+        "schema": {"type": "boolean", "default": false}
+    }]);
     doc
 }
 
