@@ -64,6 +64,7 @@ final class AppModel {
         guard session.activeSessionKey != startedKey else { return }
         startedKey = session.activeSessionKey
         photoIndex.clear()
+        PeopleMemo.people = []
         Machine.shared.reset()
         let wasDemo = library.client.isDemo
         guard session.isConnected else {

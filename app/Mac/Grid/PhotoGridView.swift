@@ -156,6 +156,10 @@ final class PhotoGridView: NSView, NSMenuItemValidation {
     func load(_ new: [Asset], revision: Int, selection ids: Set<String>, startAtEnd: Bool) {
         let wasAtEnd = isAtEnd
         let first = assets.isEmpty
+        // Both positions refer to the outgoing collection.
+        anchor = nil
+        cursor = nil
+        revealed = nil
         assets = new
         self.revision = revision
         var map: [String: Int] = [:]

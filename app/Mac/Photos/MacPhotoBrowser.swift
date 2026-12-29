@@ -459,7 +459,8 @@ struct MacPhotoBrowser: View {
                 displayedPerson = person.id
             }
             if given == nil, let ids = model.photoIndex.ids(for: person.id), library.loaded {
-                let local = library.assets.filter { ids.contains($0.id) }
+                let timeline = library.assets
+                let local = ids.compactMap { library.position(of: $0) }.sorted().compactMap { timeline[safe: $0] }
                 if !local.isEmpty { applySearch(local) }
                 if local.count == ids.count && !local.isEmpty { return }
             }
