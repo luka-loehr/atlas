@@ -354,3 +354,29 @@ If a job stalls, compare `atlas render info` with `atlas render status ID`.
 Check available disk space and VRAM, then inspect `atlas render logs ID` and
 the host journal. Lowering the worker count can reduce both VRAM and host
 memory pressure. Use the queue to cancel jobs so state and cleanup stay in sync.
+### Report progress from a custom job
+
+Write one line to stdout per update. Flush it from the wrapper if Blender writes
+to a separate log. Plain text such as `ATLAS_PROGRESS 4/12` still works.
+
+```python
+import json
+
+event = dict(seq=17, phase="render", first=601, last=1200,
+             completed=143, total=600, last_verified_frame=743, elapsed_s=303)
+print("ATLAS_PROGRESS " + json.dumps(event), flush=True)
+```
+
+Increase `seq` on each update, including phase changes. Use inclusive frame
+numbers and set `total` to `last - first + 1`. Count a frame after its write
+finishes and your job has checked it. If writes finish out of order, report
+the actual count. Send a new event for encoding even when all frames are done.
+
+Read `structured_progress` and `progress_updated_at` (Unix seconds) with
+`atlas render status ID` or `atlas render list`. The time records the latest
+accepted update. A long gap alone cannot tell you whether the job stopped.
+The job reports these counts. Check the output hashes separately.
+
+For queued jobs, `queue_position` starts at 1 and `admission_wait_reason`
+explains the current wait. Position is an estimate. Memory requirements and
+fair scheduling can change which job starts next.
