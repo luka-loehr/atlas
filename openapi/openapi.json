@@ -3518,6 +3518,27 @@
     "/v1/search": {
       "get": {
         "operationId": "searchLibrary",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Restrict results to visible photos and videos containing this person or pet.",
+            "in": "query",
+            "name": "person",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Search payload"

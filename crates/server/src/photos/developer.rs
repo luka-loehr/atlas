@@ -225,6 +225,7 @@ pub async fn media_search(
         State(app.clone()),
         Query(SearchQuery {
             q: term.clone(),
+            person: None,
             debug: true,
         }),
     )

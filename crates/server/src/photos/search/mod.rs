@@ -68,6 +68,7 @@ pub async fn warm(State(app): State<AppState>) -> Json<Value> {
 #[derive(Deserialize)]
 pub struct SearchQuery {
     pub q: String,
+    pub person: Option<i64>,
     /// add each result's score (`scores`): for tuning the thresholds
     #[serde(default)]
     pub debug: bool,
@@ -160,8 +161,17 @@ pub async fn search(
 
     let mut scores: Vec<f32> = Vec::new();
     let mut snippets = SearchSnippets::default();
-    let (mut assets, semantic) = if parsed.has_filters() {
-        filtered::filtered(&app, c, &parsed, embedding, &mut scores, &mut snippets).await?
+    let (mut assets, semantic) = if parsed.has_filters() || query.person.is_some() {
+        filtered::filtered(
+            &app,
+            c,
+            &parsed,
+            query.person,
+            embedding,
+            &mut scores,
+            &mut snippets,
+        )
+        .await?
     } else {
         open::open_search(
             &app,

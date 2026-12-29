@@ -23,6 +23,7 @@ pub(super) async fn filtered(
     app: &AppState,
     c: deadpool_postgres::Object,
     parsed: &Parsed,
+    person: Option<i64>,
     embedding: Embedding,
     debug_scores: &mut Vec<f32>,
     snippets: &mut SearchSnippets,
@@ -36,6 +37,14 @@ pub(super) async fn filtered(
         format!("${}", params.len())
     };
     let people: Vec<i64> = parsed.people.iter().map(|p| p.0).collect();
+    if let Some(id) = person {
+        let p = param(Box::new(id), &mut params);
+        conditions.push(format!(
+            "EXISTS (SELECT 1 FROM faces f JOIN persons owner ON owner.id = f.person_id
+             WHERE f.asset_id = assets.id AND f.person_id = {p}
+               AND NOT owner.hidden AND owner.merged_into IS NULL)"
+        ));
+    }
     for id in &people {
         let p = param(Box::new(*id), &mut params);
         conditions.push(format!(
@@ -133,10 +142,12 @@ pub(super) async fn filtered(
         graph_scores.insert(hit.asset_id.clone(), hit.score);
         // Surface mentions (OCR/speech), shared multi-person events, and text-matched life events
         // that were not already in the strict face/place filter set.
-        if matches!(
-            hit.reason.as_str(),
-            "mentions" | "shared_event" | "life_event"
-        ) && existing_ids.insert(hit.asset_id.clone())
+        if person.is_none()
+            && matches!(
+                hit.reason.as_str(),
+                "mentions" | "shared_event" | "life_event"
+            )
+            && existing_ids.insert(hit.asset_id.clone())
         {
             extra_graph_ids.push((hit.asset_id, hit.score));
         }

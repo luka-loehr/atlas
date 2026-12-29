@@ -715,6 +715,7 @@ pub fn spec() -> Value {
             item["parameters"] = Value::Array(parameters);
         }
     }
+    doc["paths"]["/v1/search"]["get"]["parameters"] = json!([{"name": "q", "in": "query", "required": true, "schema": {"type": "string", "maxLength": 512}}, {"name": "person", "in": "query", "required": false, "description": "Restrict results to visible photos and videos containing this person or pet.", "schema": {"type": "integer", "format": "int64"}}]);
     doc["paths"]["/v1/people"]["get"]["parameters"] = json!([{
         "name": "library_index",
         "in": "query",
