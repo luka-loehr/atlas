@@ -30,6 +30,7 @@ struct MacPeopleView: View {
                                onRename: { newName = $0.name ?? ""; renaming = $0 },
                                onHide: hide)
                         .frame(width: floor(bounds.size.width / 3))
+                        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea(edges: .top))
                     Divider().ignoresSafeArea(edges: .top)
                     PersonPhotos(person: person, query: window.search.trimmingCharacters(in: .whitespacesAndNewlines))
                 } else if loaded {
