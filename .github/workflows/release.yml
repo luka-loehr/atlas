@@ -1,0 +1,31 @@
+name: Publish release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/releases/v*.md']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish reviewed notes for existing tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          git diff --name-only --diff-filter=A "$BEFORE" "$GITHUB_SHA" -- '.github/releases/v*.md' > "$RUNNER_TEMP/notes"
+          while IFS= read -r file; do
+            tag=$(basename "$file" .md)
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            git merge-base --is-ancestor "refs/tags/$tag" "$GITHUB_SHA"
+            if gh release view "$tag" >/dev/null 2>&1; then continue; fi
+            tail -n +3 "$file" > "$RUNNER_TEMP/body"
+            gh release create "$tag" --verify-tag --title "Atlas $tag: $(head -n 1 "$file")" --notes-file "$RUNNER_TEMP/body"
+          done < "$RUNNER_TEMP/notes"
