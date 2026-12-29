@@ -1,6 +1,6 @@
 # Overview
 
-> **Atlas 0.10.0, beta**
+> **Atlas 0.11.0, beta**
 > This is a self-hosted homelab platform, published as-is. Everything in the
 > repo runs daily on dedicated hardware, and interfaces may evolve between
 > releases.
