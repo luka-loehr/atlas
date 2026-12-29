@@ -1,10 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The sidebar, grouped as in Photos and the Finder. Library, People,
-/// Favorites and Videos stay at the top and the server at the bottom; only
-/// the albums, utilities and files between them scroll. Photos dragged from
-/// a grid onto an album are added to it.
+/// Files and the main photo destinations stay pinned above the scrolling
+/// albums and utilities. The server controls stay pinned below them.
 struct MacSidebar: View {
     @Environment(AppModel.self) private var model
     @Environment(MacWindowState.self) private var window
@@ -21,16 +19,16 @@ struct MacSidebar: View {
         VStack(spacing: 0) {
             VStack(spacing: 1) {
                 FixedRow(item: .library)
+                FixedRow(item: .files)
                 FixedRow(item: .people)
                 FixedRow(item: .special(.favorites))
                 FixedRow(item: .special(.videos))
             }
-            .padding(.horizontal, 10)
             .padding(.top, 4)
             .padding(.bottom, 6)
             list
             VStack(spacing: 1) {
-                Divider().padding(.horizontal, 6).padding(.bottom, 6)
+                Divider().padding(.bottom, 6)
                 if model.session.isDemoMode {
                     Button {
                         window.search = ""
@@ -53,13 +51,13 @@ struct MacSidebar: View {
                         .background(OnboardingContent.oceanBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
+                    .padding(.horizontal, 10)
                     .padding(.bottom, 4)
                     .help("Open Demo Mode settings to exit")
                 }
                 if model.library.sharing { FixedRow(item: .sharedLinks) }
                 FixedRow(item: .server)
             }
-            .padding(.horizontal, 10)
             .padding(.top, 4)
             .padding(.bottom, 10)
         }
@@ -76,8 +74,16 @@ struct MacSidebar: View {
             })) {
             Section("Albums", isExpanded: $albumsExpanded) {
                 ForEach(model.userAlbums) { album in
-                    Label(album.title, systemImage: "rectangle.stack")
-                        .badge(album.count)
+                    HStack {
+                        Label(album.title, systemImage: "rectangle.stack").lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(album.count, format: .number)
+                            .monospacedDigit()
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                        .sidebarLine()
                         .tag(SidebarItem.album(album.id))
                         .listItemTint(dropTarget == album.id ? .accentColor : nil)
                         .contextMenu {
@@ -99,18 +105,18 @@ struct MacSidebar: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .sidebarLine()
             }
             Section("Utilities") {
                 row(.special(.archive))
                 row(.special(.locked))
                 row(.special(.trash))
-            }
-            Section("Files") {
-                row(.files)
                 row(.filesTrash)
             }
         }
         .listStyle(.sidebar)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .slimScrollIndicator()
         .albumNameAlert("Rename Album", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
                         initial: renaming?.title ?? "") { title in
             guard let album = renaming, !title.isEmpty else { return }
@@ -130,7 +136,7 @@ struct MacSidebar: View {
     }
 
     private func row(_ item: SidebarItem) -> some View {
-        Label(item.title, systemImage: item.symbol).tag(item)
+        Label(item.title, systemImage: item.symbol).sidebarLine().tag(item)
     }
 
     private func change(_ op: @escaping () async throws -> Void) {
@@ -204,8 +210,24 @@ private struct FixedRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .overlay(alignment: .bottom) {
+            if item != .server { Divider() }
+        }
         .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private extension View {
+    func sidebarLine() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 32)
+            .contentShape(.rect)
+            .overlay(alignment: .bottom) { Divider() }
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
     }
 }
 

@@ -119,6 +119,7 @@
 		DE41EE1F3C8ADE190D823C32 /* MacWindowState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F874C93ED96E81BF56AA172 /* MacWindowState.swift */; platformFilters = (macos, ); };
 		DE8F0C77E4CCBC3A4B286AE7 /* Places.swift in Sources */ = {isa = PBXBuildFile; fileRef = 297E964BA80D1E166C2C692F /* Places.swift */; platformFilters = (ios, ); };
 		DF2E06D7708B17E9E174C7D1 /* MacPhotoGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43DD1BC1C950C364DA8711C6 /* MacPhotoGrid.swift */; platformFilters = (macos, ); };
+		A903DF83B321A1C8DA068117 /* SlimScrollIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9B76A6EDD01AC93202039AF /* SlimScrollIndicator.swift */; platformFilters = (macos, ); };
 		E7144EF64398F7D562607D12 /* DriveTrashScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB9F3DAEDC44088BC9A6F5BA /* DriveTrashScreen.swift */; platformFilters = (ios, ); };
 		E89F181377BFC33F6C836E9B /* FlowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B2E9CE6FE054663230344C1 /* FlowLayout.swift */; };
 		E97FC069CBCB49EE79EAC9BD /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D94CFC20F4C2ACF417D4E14 /* Platform.swift */; };
@@ -198,6 +199,7 @@
 		413A56C9FFE04C7BBD65B964 /* Atlas.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Atlas.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		42382391BF98FCFBC6652A25 /* GridTiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridTiles.swift; sourceTree = "<group>"; };
 		43DD1BC1C950C364DA8711C6 /* MacPhotoGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPhotoGrid.swift; sourceTree = "<group>"; };
+		D9B76A6EDD01AC93202039AF /* SlimScrollIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlimScrollIndicator.swift; sourceTree = "<group>"; };
 		445EAD3725120CC480E8D707 /* ViewerVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewerVideo.swift; sourceTree = "<group>"; };
 		44D7E2ACA78DC6E21F40D60A /* MacDriveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDriveView.swift; sourceTree = "<group>"; };
 		47CF1011999A6F0204238FA6 /* OnboardingStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingStage.swift; sourceTree = "<group>"; };
@@ -535,6 +537,7 @@
 			children = (
 				1B12CD1DA8A8BEFC121FA0DE /* AssetFilePromise.swift */,
 				43DD1BC1C950C364DA8711C6 /* MacPhotoGrid.swift */,
+				D9B76A6EDD01AC93202039AF /* SlimScrollIndicator.swift */,
 				CE981BED49E785537EA3219F /* PhotoCellLayer.swift */,
 				5B4C46A56CF0AE11FC5693F5 /* PhotoGridView.swift */,
 				0C1C681663A13E732540CC43 /* PhotoGridView+Input.swift */,
@@ -790,6 +793,7 @@
 				B715D14F86A5C436C32E7456 /* MacPeopleView.swift in Sources */,
 				8BC2873A668A9E87D96CCA11 /* MacPhotoBrowser.swift in Sources */,
 				DF2E06D7708B17E9E174C7D1 /* MacPhotoGrid.swift in Sources */,
+				A903DF83B321A1C8DA068117 /* SlimScrollIndicator.swift in Sources */,
 				D7345699CBC7C0C2AD68DBA9 /* MacRootView.swift in Sources */,
 				A4EAFF11033EC581BED443B1 /* MacSearchView.swift in Sources */,
 				02C2CD607CF156D29EA6386B /* MacServerView.swift in Sources */,

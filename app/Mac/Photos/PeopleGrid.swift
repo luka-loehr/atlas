@@ -33,11 +33,12 @@ struct PeopleGrid: NSViewRepresentable {
         grid.delegate = context.coordinator
         let scroll = NSScrollView()
         scroll.documentView = grid
-        scroll.hasVerticalScroller = true
+        scroll.hasVerticalScroller = false
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = true
         update(context.coordinator, grid)
+        SlimScrollIndicator.attach(to: scroll)
         return scroll
     }
 

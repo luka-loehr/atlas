@@ -64,6 +64,7 @@ struct DriveTable: View {
                     .itemProvider { row.file.map { transfer.dragProvider($0, client: client) } }
             }
         }
+        .slimScrollIndicator()
         .contextMenu(forSelectionType: String.self) { ids in
             ForEach(menu(ids)) { item in
                 if let run = item.run {

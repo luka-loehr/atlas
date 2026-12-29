@@ -29,6 +29,7 @@ struct MacDriveTrash: View {
                 TableColumn("Size") { f in Text(f.size.fileSize).foregroundStyle(.secondary).monospacedDigit() }
                     .width(min: 60, ideal: 90)
             }
+            .slimScrollIndicator()
             .contextMenu(forSelectionType: Int.self) { ids in
                 if !ids.isEmpty {
                     Button("Recover") { change(Array(ids)) { try await client.restore(Array(ids)) } }

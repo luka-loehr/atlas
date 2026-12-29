@@ -38,7 +38,7 @@ struct MacPhotoGrid: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = ToolbarInsetScrollView()
-        scroll.hasVerticalScroller = true
+        scroll.hasVerticalScroller = false
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         let grid = PhotoGridView()
@@ -47,6 +47,7 @@ struct MacPhotoGrid: NSViewRepresentable {
         grid.attach(to: scroll)
         grid.cellSize = cellSize
         grid.load(assets, revision: revision, selection: selection, startAtEnd: startAtEnd)
+        SlimScrollIndicator.attach(to: scroll)
         return scroll
     }
 
