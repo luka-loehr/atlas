@@ -332,6 +332,12 @@ ML downtime is acceptable. The daemon records a lease before stopping an active
 ML worker. It restores that worker once the queue has been idle for about eight seconds.
 If the queue is blocked with no running jobs for two minutes, the service restores ML and waits 30 seconds before trying again. It also checks for a leftover lease on restart. A previously inactive worker stays inactive.
 
+If the handoff fails, queued jobs keep their positions and the API remains
+available for status and cancellation. The scheduler first restores any ML
+worker it attempted to pause, then waits 30 seconds before trying again.
+If restoration itself fails, the scheduler reports `lease_retry` and retries
+every 30 seconds. Check both service journals if this state persists.
+
 | Limit | Value with the supplied configuration |
 | --- | --- |
 | Upload | 12 GiB per archive, 90 seconds maximum idle time, three concurrent uploads |
