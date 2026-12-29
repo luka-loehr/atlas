@@ -88,7 +88,7 @@ pub async fn lease(s: &Shared) -> Result<()> {
 }
 pub async fn restore(s: &Shared) -> Result<()> {
     let marker = s.config.root.join("ml.lease");
-    if marker.exists() {
+    if marker.try_exists()? {
         systemctl("start").await?;
         ensure!(ml_state().await? == "active", "ML failed to restart");
         std::fs::remove_file(marker)?;

@@ -168,8 +168,29 @@ pub async fn recover(s: &Shared) -> Result<()> {
         j.save(&s.config.root)?;
     }
     drop(q);
-    worker::restore(s).await?;
     Ok(())
+}
+
+const LEASE_RETRY: Duration = Duration::from_secs(30);
+
+async fn mark_retry(admission: &tokio::sync::Mutex<Admission>) {
+    let mut state = admission.lock().await;
+    state.observed = true;
+    state.gate = Some("lease_retry");
+}
+
+// Only called with no running workers. Never admit work while the state of a
+// previous pause is uncertain. The HTTP server can still answer and cancel jobs.
+async fn restore_ml(
+    admission: &tokio::sync::Mutex<Admission>,
+    mut restore: impl AsyncFnMut() -> Result<()>,
+    delay: Duration,
+) {
+    while let Err(error) = restore().await {
+        eprintln!("ML restore failed, retrying: {error:#}");
+        mark_retry(admission).await;
+        tokio::time::sleep(delay).await;
+    }
 }
 
 fn memory_ready() -> bool {
@@ -204,6 +225,8 @@ fn heartbeat(file: &std::path::Path, paused: bool) -> std::io::Result<()> {
 }
 
 pub async fn run(s: Shared) -> Result<()> {
+    // Recover an interrupted pause with the API already serving requests.
+    restore_ml(&s.admission, || worker::restore(&s), LEASE_RETRY).await;
     let signal = std::env::var_os("RUNTIME_DIRECTORY")
         .map(|dir| std::path::PathBuf::from(dir).join("ml.lease"));
     let mut refresh = Instant::now();
@@ -229,10 +252,10 @@ pub async fn run(s: Shared) -> Result<()> {
             && !has_active
             && idle.elapsed() >= Duration::from_secs(if waiting { 120 } else { 8 })
         {
+            restore_ml(&s.admission, || worker::restore(&s), LEASE_RETRY).await;
             if waiting {
-                retry_at = Instant::now() + Duration::from_secs(30);
+                retry_at = Instant::now() + LEASE_RETRY;
             }
-            worker::restore(&s).await?;
             leased = false;
             if let Some(file) = &signal {
                 heartbeat(file, false)?;
@@ -252,7 +275,7 @@ pub async fn run(s: Shared) -> Result<()> {
                 admission.observed = true;
                 admission.gate = Some("gpu_telemetry_unavailable");
             }
-            Ok(mut gpu) => {
+            Ok(gpu) => {
                 if waiting
                     && !leased
                     && Instant::now() >= retry_at
@@ -260,11 +283,20 @@ pub async fn run(s: Shared) -> Result<()> {
                     && gpu.temperature < 84
                     && model::free_space(&s.config.root)? >= 2 * model::GIB
                 {
-                    worker::lease(&s).await?;
+                    if let Err(error) = worker::lease(&s).await {
+                        eprintln!("GPU handoff failed, keeping jobs queued: {error:#}");
+                        mark_retry(&s.admission).await;
+                        // A failed stop may still have written the recovery marker.
+                        // Restore only a worker this daemon attempted to pause.
+                        restore_ml(&s.admission, || worker::restore(&s), LEASE_RETRY).await;
+                        retry_at = Instant::now() + LEASE_RETRY;
+                        continue;
+                    }
                     leased = true;
                     refresh = Instant::now();
                     idle = Instant::now();
-                    gpu = worker::gpu().await?;
+                    // Refresh telemetry and queue state after the blocking handoff.
+                    continue;
                 }
                 *s.metrics.lock().await = serde_json::to_value(&gpu)?;
                 let mut q = s.queue.lock().await;
@@ -339,6 +371,34 @@ pub async fn run(s: Shared) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn restore_failure_keeps_queue_status_readable_until_retry() {
+        let admission = tokio::sync::Mutex::new(Admission::default());
+        let mut jobs = queue();
+        jobs.retain(|_, j| j.status == "queued");
+        let mut attempts = 0;
+        restore_ml(
+            &admission,
+            async || {
+                attempts += 1;
+                if attempts == 1 {
+                    anyhow::bail!("temporary systemd failure");
+                }
+                let state = admission.try_lock().expect("restore held admission lock");
+                let snapshot = state.snapshot(&jobs, 3, 7500);
+                for job in jobs.values() {
+                    let result = snapshot.annotate(job, serde_json::json!({}));
+                    assert_eq!(result["admission_wait_reason"], "lease_retry");
+                    assert!(result["queue_position"].is_number());
+                }
+                Ok(())
+            },
+            Duration::ZERO,
+        )
+        .await;
+        assert_eq!(attempts, 2);
+    }
+
     #[test]
     fn only_a_managed_pause_has_a_heartbeat() {
         let path =
