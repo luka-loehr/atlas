@@ -132,7 +132,13 @@ pub async fn list(
     let q = s.queue.lock().await;
     let mut jobs: Vec<_> = q.values().filter(|j| j.owner == owner).collect();
     jobs.sort_by_key(|j| std::cmp::Reverse(j.created_at));
-    Json(jobs.into_iter().map(Job::summary).collect())
+    let admission = s.admission.lock().await;
+    let state = admission.snapshot(&q, s.config.parallel, s.capacity);
+    Json(
+        jobs.into_iter()
+            .map(|j| state.annotate(j, j.summary()))
+            .collect(),
+    )
 }
 pub async fn status(
     State(s): State<Shared>,
@@ -140,7 +146,10 @@ pub async fn status(
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     let q = s.queue.lock().await;
-    Ok(Json(mine(&q, &owner, &id)?.public()))
+    let j = mine(&q, &owner, &id)?;
+    let admission = s.admission.lock().await;
+    let state = admission.snapshot(&q, s.config.parallel, s.capacity);
+    Ok(Json(state.annotate(j, j.public())))
 }
 pub async fn cancel(
     State(s): State<Shared>,

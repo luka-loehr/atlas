@@ -37,6 +37,105 @@ fn choose(q: &Queue, last: &str, slots: usize, capacity: u64, used: u64, now: u6
         .min_by_key(|j| (j.owner == last, j.created_at, &j.id))
         .cloned()
 }
+// Observed scheduler state, never persisted in a job manifest.
+#[derive(Default)]
+pub struct Admission {
+    last: String,
+    gate: Option<&'static str>,
+    observed: bool,
+    used: u64,
+}
+pub struct QueueState<'a> {
+    positions: std::collections::HashMap<&'a str, usize>,
+    gate: Option<&'static str>,
+    room: u64,
+    oldest: Option<&'a str>,
+    selected: Option<String>,
+}
+impl Admission {
+    pub fn snapshot<'a>(&self, q: &'a Queue, slots: usize, capacity: u64) -> QueueState<'a> {
+        use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+        let now = model::now();
+        let mut waiting: Vec<_> = q.values().filter(|j| j.status == "queued").collect();
+        waiting.sort_by_key(|j| (j.created_at, &j.id));
+        let oldest = waiting
+            .first()
+            .filter(|j| now.saturating_sub(j.created_at) > 60)
+            .map(|j| j.id.as_str());
+        let mut owners: BTreeMap<&str, VecDeque<&Job>> = BTreeMap::new();
+        for j in waiting {
+            owners.entry(&j.owner).or_default().push_back(j);
+        }
+        let mut heads: BTreeSet<_> = owners
+            .iter()
+            .map(|(owner, jobs)| (jobs[0].created_at, jobs[0].id.as_str(), *owner))
+            .collect();
+        let mut positions = HashMap::new();
+        let mut last = self.last.as_str();
+        while let Some(&first) = heads.first() {
+            // Exactly the owner rotation / oldest drain ordering used by choose,
+            // assuming active jobs finish and each queued job has the full budget.
+            let next = if now.saturating_sub(first.0) > 60 {
+                first
+            } else {
+                heads
+                    .iter()
+                    .find(|head| head.2 != last)
+                    .copied()
+                    .unwrap_or(first)
+            };
+            heads.remove(&next);
+            let jobs = owners.get_mut(next.2).unwrap();
+            let job = jobs.pop_front().unwrap();
+            if job.vram_mib > capacity {
+                break;
+            }
+            positions.insert(job.id.as_str(), positions.len() + 1);
+            last = next.2;
+            if let Some(job) = jobs.front() {
+                heads.insert((job.created_at, job.id.as_str(), next.2));
+            }
+        }
+        let booked: u64 = q.values().filter(|j| active(j)).map(|j| j.vram_mib).sum();
+        QueueState {
+            positions,
+            gate: if !self.observed {
+                Some("scheduler_starting")
+            } else {
+                self.gate.or_else(|| {
+                    (q.values().filter(|j| active(j)).count() >= slots).then_some("parallel_limit")
+                })
+            },
+            room: capacity.saturating_sub(self.used.max(booked)),
+            oldest,
+            selected: choose(q, &self.last, slots, capacity, self.used, now).map(|j| j.id),
+        }
+    }
+}
+impl QueueState<'_> {
+    pub fn annotate(&self, j: &Job, mut value: serde_json::Value) -> serde_json::Value {
+        value["queue_position"] = serde_json::Value::Null;
+        value["admission_wait_reason"] = serde_json::Value::Null;
+        if j.status == "queued" {
+            value["queue_position"] = self.positions.get(j.id.as_str()).copied().into();
+            value["admission_wait_reason"] = self
+                .gate
+                .unwrap_or_else(|| {
+                    if self.oldest.is_some_and(|id| id != j.id) {
+                        "oldest_job_priority"
+                    } else if j.vram_mib > self.room {
+                        "gpu_memory"
+                    } else if self.selected.as_deref() == Some(j.id.as_str()) {
+                        "awaiting_scheduler"
+                    } else {
+                        "queue_priority"
+                    }
+                })
+                .into();
+        }
+        value
+    }
+}
 pub async fn recover(s: &Shared) -> Result<()> {
     for entry in std::fs::read_dir(&s.config.root)? {
         let entry = entry?;
@@ -149,6 +248,9 @@ pub async fn run(s: Shared) -> Result<()> {
             Err(e) => {
                 eprintln!("GPU telemetry unavailable: {e}");
                 *s.metrics.lock().await = serde_json::json!({"error":"GPU telemetry unavailable"});
+                let mut admission = s.admission.lock().await;
+                admission.observed = true;
+                admission.gate = Some("gpu_telemetry_unavailable");
             }
             Ok(mut gpu) => {
                 if waiting
@@ -170,11 +272,33 @@ pub async fn run(s: Shared) -> Result<()> {
                     j.max_gpu_pct = j.max_gpu_pct.max(gpu.utilization);
                     j.max_gpu_memory_mib = j.max_gpu_memory_mib.max(gpu.used);
                 }
+                let memory_ok = memory_ready();
+                let disk_ok = if waiting && leased && memory_ok && gpu.temperature < 84 {
+                    model::free_space(&s.config.root)? >= 2 * model::GIB
+                } else {
+                    model::free_space(&s.config.root).is_ok_and(|bytes| bytes >= 2 * model::GIB)
+                };
+                let mut admission = s.admission.lock().await;
+                admission.observed = true;
+                admission.used = usage(gpu.used, s.config.reserve_mib);
+                admission.gate = if !memory_ok {
+                    Some("host_memory")
+                } else if gpu.temperature >= 84 {
+                    Some("gpu_temperature")
+                } else if !disk_ok {
+                    Some("disk_space")
+                } else if !leased && Instant::now() < retry_at {
+                    Some("lease_retry")
+                } else if !leased {
+                    Some("awaiting_lease")
+                } else {
+                    None
+                };
                 if waiting
                     && leased
-                    && memory_ready()
+                    && memory_ok
                     && gpu.temperature < 84
-                    && model::free_space(&s.config.root)? >= 2 * model::GIB
+                    && disk_ok
                     && let Some(mut j) = choose(
                         &q,
                         &last,
@@ -188,6 +312,7 @@ pub async fn run(s: Shared) -> Result<()> {
                     j.status = "running".into();
                     j.save(&s.config.root)?;
                     last = j.owner.clone();
+                    admission.last = last.clone();
                     q.insert(j.id.clone(), j.clone());
                     eprintln!(
                         "starting {} {} with {} workers, reserving {} MiB",
@@ -256,6 +381,100 @@ mod tests {
         assert!(choose(&q, "a", 1, 7500, usage(400, 512), 10).is_none());
         assert_eq!(usage(2, 0), 2);
     }
+    #[test]
+    fn owner_queue_state_tracks_admission_without_identities() {
+        let mut q = queue();
+        let mut admission = Admission {
+            last: "a".into(),
+            observed: true,
+            used: 0,
+            gate: None,
+        };
+        // Use fresh timestamps so owner rotation applies rather than drain mode.
+        for j in q.values_mut() {
+            j.created_at = model::now();
+        }
+        let a = q
+            .values()
+            .find(|j| j.status == "queued" && j.owner == "a")
+            .unwrap();
+        let b = q.values().find(|j| j.owner == "b").unwrap();
+        let state = |admission: &Admission, j: &Job, slots| {
+            admission
+                .snapshot(&q, slots, 7500)
+                .annotate(j, serde_json::json!({}))
+        };
+        assert_eq!(state(&admission, b, 3)["queue_position"], 1);
+        assert_eq!(state(&admission, a, 3)["queue_position"], 2);
+        assert_eq!(
+            state(&admission, b, 1)["admission_wait_reason"],
+            "parallel_limit"
+        );
+        assert_eq!(
+            state(&admission, b, 3)["admission_wait_reason"],
+            "awaiting_scheduler"
+        );
+        assert_eq!(
+            state(&admission, a, 3)["admission_wait_reason"],
+            "queue_priority"
+        );
+        admission.used = 6200;
+        assert_eq!(
+            state(&admission, b, 3)["admission_wait_reason"],
+            "gpu_memory"
+        );
+        admission.gate = Some("gpu_temperature");
+        let value = state(&admission, b, 3);
+        assert_eq!(value["admission_wait_reason"], "gpu_temperature");
+        assert_eq!(value.as_object().unwrap().len(), 2);
+        let running = q.values().find(|j| active(j)).unwrap();
+        assert!(state(&admission, running, 3)["queue_position"].is_null());
+        assert!(state(&admission, running, 3)["admission_wait_reason"].is_null());
+    }
+
+    #[test]
+    fn positions_match_scheduler_and_scale_to_large_queues() {
+        let mut q = queue();
+        q.retain(|_, j| j.status == "queued");
+        for now in [10, 90] {
+            let admission = Admission {
+                last: "a".into(),
+                observed: true,
+                ..Default::default()
+            };
+            // Shift timestamps relative to the real clock for snapshot's aging rule.
+            for j in q.values_mut() {
+                j.created_at = model::now().saturating_sub(now - j.id.parse::<u64>().unwrap_or(1));
+            }
+            let state = admission.snapshot(&q, 3, 7500);
+            let mut pending = q.clone();
+            let mut last = "a".to_string();
+            let mut position = 1;
+            while let Some(j) = choose(&pending, &last, 3, 7500, 0, model::now()) {
+                assert_eq!(state.positions[j.id.as_str()], position);
+                pending.remove(&j.id);
+                last = j.owner;
+                position += 1;
+            }
+        }
+        let template = q.values().next().unwrap().clone();
+        q.clear();
+        for n in 0..20_000 {
+            let mut j = template.clone();
+            j.id = format!("{n:032x}");
+            j.owner = format!("owner-{}", n % 100);
+            j.created_at = model::now();
+            q.insert(j.id.clone(), j);
+        }
+        let state = Admission::default().snapshot(&q, 3, 7500);
+        assert_eq!(state.positions.len(), 20_000);
+        let unique: std::collections::BTreeSet<_> = state.positions.values().copied().collect();
+        assert_eq!(
+            unique.into_iter().collect::<Vec<_>>(),
+            (1..=20_000).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn scheduling() {
         let q = queue();

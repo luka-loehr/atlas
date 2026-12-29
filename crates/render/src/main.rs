@@ -140,6 +140,7 @@ struct App {
     uploads: Arc<Semaphore>,
     capacity: u64,
     metrics: Mutex<serde_json::Value>,
+    admission: Mutex<scheduler::Admission>,
 }
 type Shared = Arc<App>;
 
@@ -186,6 +187,7 @@ async fn main() -> Result<()> {
         capacity,
         uploads: Arc::new(Semaphore::new(3)),
         metrics: Mutex::new(serde_json::to_value(gpu)?),
+        admission: Mutex::new(scheduler::Admission::default()),
     });
     scheduler::recover(&state).await?;
     let schedule = scheduler::run(state.clone());
