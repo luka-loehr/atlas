@@ -58,8 +58,11 @@ struct PeopleGrid: NSViewRepresentable {
             grid.reloadData()
         }
         if let layout = grid.collectionViewLayout as? NSCollectionViewFlowLayout,
-           layout.itemSize.width != size {
-            layout.itemSize = NSSize(width: size, height: size + 40)
+           changed || layout.itemSize.width != size {
+            let tallest = sections.joined().map {
+                PersonCellView.nameHeight($0.displayName, width: size)
+            }.max() ?? 18
+            layout.itemSize = NSSize(width: size, height: size + tallest + 24)
             layout.invalidateLayout()
         }
     }
@@ -161,6 +164,15 @@ final class PersonCellView: NSView {
     private let name = CATextLayer()
     private let count = CATextLayer()
     private var named = true
+    private static let labelFont = NSFont.systemFont(ofSize: 13)
+
+    static func nameHeight(_ text: String, width: CGFloat) -> CGFloat {
+        let bounds = (text as NSString).boundingRect(
+            with: NSSize(width: max(1, width - 2), height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: labelFont])
+        return ceil(bounds.height) + 3
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -171,13 +183,15 @@ final class PersonCellView: NSView {
         let still: [String: CAAction] = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "string": NSNull(),
                                           "foregroundColor": NSNull(), "backgroundColor": NSNull()]
         face.actions = still
-        for (l, size) in [(name, CGFloat(12)), (count, CGFloat(10))] {
+        for (l, size) in [(name, Self.labelFont.pointSize), (count, CGFloat(10))] {
             l.font = NSFont.systemFont(ofSize: size)
             l.fontSize = size
             l.alignmentMode = .center
             l.truncationMode = .end
             l.actions = still
         }
+        name.isWrapped = true
+        name.truncationMode = .none
         count.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         for l in [face, name, count] { layer?.addSublayer(l) }
         recolor()
@@ -192,6 +206,8 @@ final class PersonCellView: NSView {
     func set(name text: String, named: Bool, count: String) {
         self.named = named
         name.string = text
+        toolTip = text
+        needsLayout = true
         self.count.string = count
         recolor()
     }
@@ -204,8 +220,9 @@ final class PersonCellView: NSView {
         CATransaction.setDisableActions(true)
         face.frame = CGRect(x: 0, y: 0, width: side, height: side)
         face.cornerRadius = side / 2
-        name.frame = CGRect(x: 0, y: side + 6, width: side, height: 16)
-        count.frame = CGRect(x: 0, y: side + 22, width: side, height: 13)
+        let height = Self.nameHeight(name.string as? String ?? "", width: side)
+        name.frame = CGRect(x: 0, y: side + 6, width: side, height: height)
+        count.frame = CGRect(x: 0, y: side + 8 + height, width: side, height: 13)
         for l in [face, name, count] { l.contentsScale = scale }
         CATransaction.commit()
     }
