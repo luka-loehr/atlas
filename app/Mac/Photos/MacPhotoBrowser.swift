@@ -163,21 +163,7 @@ struct MacPhotoBrowser: View {
             }
             .overlay(alignment: .topLeading) {
                 if case .person(let person) = source, viewing == nil, selection.isEmpty {
-                    HStack(spacing: 7) {
-                        FaceCircle(library: library, person: person)
-                            .frame(width: 26, height: 26)
-                        Text(person.displayName)
-                            .font(.headline)
-                            .lineLimit(1)
-                    }
-                    .padding(.leading, 4)
-                    .padding(.trailing, 12)
-                    .frame(minHeight: 34)
-                    .glassEffect(.regular, in: .capsule)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(person.displayName)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(12)
+                    PersonTitle(library: library, person: person)
                     .allowsHitTesting(false)
                 }
                 if libraryHeader {
@@ -706,6 +692,43 @@ struct MacPhotoBrowser: View {
 final class GridViewport {
     var topMonth: String?
     var days: String?
+}
+
+/// Keep the portrait over the grid, centered in the unified toolbar.
+/// Reserve the trailing controls and let the list carry the full name
+/// when the photo column is too narrow for a second label.
+private struct PersonTitle: View {
+    let library: Library
+    let person: Person
+
+    var body: some View {
+        GeometryReader { pane in
+            let available = pane.size.width - 560
+            if available >= 36 {
+                HStack(spacing: 7) {
+                    FaceCircle(library: library, person: person)
+                        .frame(width: 26, height: 26)
+                    if available >= 96 {
+                        Text(person.displayName)
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.leading, 5)
+                .padding(.trailing, available >= 96 ? 12 : 5)
+                .frame(height: 36)
+                .glassEffect(.regular, in: .capsule)
+                .frame(maxWidth: available, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(person.displayName)
+                .accessibilityIdentifier("personTitle")
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, 12)
+                .frame(height: 52)
+            }
+        }
+        .ignoresSafeArea(edges: .top)
+    }
 }
 
 /// As the iPhone's Library: a large white title and the days on screen,
