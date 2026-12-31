@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use atlas_common::models::{MediaPersonRef, MediaSearchItem, MediaSearchResponse, MediaUrls};
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use serde::Deserialize;
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
 
 use super::VISIBLE;
 use super::search::{SearchQuery, search};
@@ -16,10 +17,19 @@ use crate::{ApiError, ApiResult, App, AppState, util};
 
 #[derive(Deserialize, Default)]
 pub struct DeveloperSearchQuery {
-    #[serde(default)]
+    #[serde(default, alias = "query")]
     pub q: String,
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: i64,
+    pub person: Option<String>,
+    #[serde(alias = "fromDate")]
+    pub from_date: Option<NaiveDate>,
+    #[serde(alias = "toDate")]
+    pub to_date: Option<NaiveDate>,
+    #[serde(alias = "personId")]
     pub person_id: Option<i64>,
+    #[serde(alias = "mediaType")]
     pub media_type: Option<String>,
 }
 
@@ -165,98 +175,163 @@ pub async fn hydrate_media_items(
     Ok(out)
 }
 
-/// `GET /v1/media/search` — developer-friendly structured search across semantic
-/// embeddings, people, pets, places, dates, filenames, and OCR text.
+#[derive(Serialize)]
+pub struct MediaPage {
+    query: String,
+    semantic: String,
+    total: usize,
+    items: Vec<PageItem>,
+    #[serde(rename = "nextOffset", skip_serializing_if = "Option::is_none")]
+    next_offset: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct PageItem {
+    #[serde(flatten)]
+    item: MediaSearchItem,
+    #[serde(rename = "takenAt")]
+    taken_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl DeveloperSearchQuery {
+    fn validate(&self) -> ApiResult<()> {
+        if self.offset < 0 || self.from_date.zip(self.to_date).is_some_and(|(a, b)| a > b) {
+            return Err(ApiError::BadRequest("invalid offset or date range"));
+        }
+        if self
+            .person
+            .as_ref()
+            .is_some_and(|person| person.trim().is_empty() || self.person_id.is_some())
+        {
+            return Err(ApiError::BadRequest(
+                "supply one nonempty person or person_id",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Apply structured filters before pagination, preserving relevance for text searches.
 pub async fn media_search(
     State(app): State<AppState>,
     Query(q): Query<DeveloperSearchQuery>,
-) -> ApiResult<Json<MediaSearchResponse>> {
+) -> ApiResult<Json<MediaPage>> {
+    q.validate()?;
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let term = q.q.trim().to_string();
-
-    // Direct structured filter mode when `q` is empty (e.g. `?person_id=3` or recent media)
-    if term.is_empty() {
-        let c = app.pool.get().await?;
-        let rows = if let Some(pid) = q.person_id {
-            c.query(
-                &format!(
-                    "SELECT DISTINCT assets.id, assets.taken_at
-                       FROM assets
-                       JOIN faces f ON f.asset_id = assets.id
-                      WHERE f.person_id = $1
-                        AND {VISIBLE}
-                        AND ($2::text IS NULL OR assets.type = $2)
-                      ORDER BY assets.taken_at DESC NULLS LAST
-                      LIMIT $3"
-                ),
-                &[&pid, &q.media_type, &(limit as i64)],
-            )
-            .await?
-        } else {
-            c.query(
-                &format!(
-                    "SELECT assets.id, assets.taken_at
-                       FROM assets
-                      WHERE {VISIBLE}
-                        AND ($1::text IS NULL OR assets.type = $1)
-                      ORDER BY assets.taken_at DESC NULLS LAST
-                      LIMIT $2"
-                ),
-                &[&q.media_type, &(limit as i64)],
-            )
-            .await?
-        };
-        drop(c);
-
-        let ordered: Vec<(String, Option<f32>)> =
-            rows.into_iter().map(|r| (r.get(0), None)).collect();
-        let items = hydrate_media_items(&app, &ordered, true).await?;
-        let total = items.len();
-        return Ok(Json(MediaSearchResponse {
-            query: term,
-            semantic: "filtered".into(),
-            total,
-            items,
-        }));
-    }
-
-    // Full hybrid semantic + lexicon + OCR search via existing search engine
-    let Json(raw) = search(
-        State(app.clone()),
-        Query(SearchQuery {
-            q: term.clone(),
-            person: None,
-            debug: true,
-        }),
-    )
-    .await?;
-
+    let term = q.q.trim().to_owned();
+    let pid = match q.person.as_deref().map(str::trim) {
+        None => q.person_id,
+        Some(name) => match name.parse::<i64>() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                let matches = app
+                    .pool
+                    .get()
+                    .await?
+                    .query(
+                        "SELECT id, is_me IS TRUE FROM persons
+                          WHERE NOT hidden AND merged_into IS NULL
+                            AND lower(normalize(btrim(display_name)))=lower(normalize($1))
+                          ORDER BY (is_me IS TRUE) DESC, id LIMIT 2",
+                        &[&name],
+                    )
+                    .await?;
+                match matches.as_slice() {
+                    [] => {
+                        return Ok(Json(MediaPage {
+                            query: term,
+                            semantic: "filtered".into(),
+                            total: 0,
+                            items: vec![],
+                            next_offset: None,
+                        }));
+                    }
+                    [row] => Some(row.get::<_, i64>(0)),
+                    [first, second] if first.get::<_, bool>(1) && !second.get::<_, bool>(1) => {
+                        Some(first.get::<_, i64>(0))
+                    }
+                    _ => return Err(ApiError::BadRequest("ambiguous person name, use person_id")),
+                }
+            }
+        },
+    };
+    let raw = if term.is_empty() {
+        serde_json::json!({"semantic":"filtered"})
+    } else {
+        search(
+            State(app.clone()),
+            Query(SearchQuery {
+                q: term.clone(),
+                person: None,
+                debug: true,
+            }),
+        )
+        .await?
+        .0
+    };
     let semantic = raw["semantic"].as_str().unwrap_or("unknown").to_string();
-    let ids: Vec<String> = raw["assets"]["id"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let scores: Vec<Option<f32>> = raw["scores"]
-        .as_array()
-        .map(|arr| arr.iter().map(|v| v.as_f64().map(|x| x as f32)).collect())
-        .unwrap_or_else(|| vec![None; ids.len()]);
-
-    let mut ordered: Vec<(String, Option<f32>)> = ids
-        .into_iter()
-        .enumerate()
-        .map(|(i, id)| (id, scores.get(i).copied().flatten()))
+    let ranked: Option<Vec<&str>> = (!term.is_empty()).then(|| {
+        raw["assets"]["id"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .collect()
+    });
+    let scores: HashMap<_, _> = ranked
+        .iter()
+        .flatten()
+        .copied()
+        .zip(
+            raw["scores"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| v.as_f64().map(|s| s as f32)),
+        )
         .collect();
-
+    let c = app.pool.get().await?;
+    let sql = format!(
+        "SELECT assets.id FROM assets
+         WHERE {VISIBLE}
+           AND ($1::bigint IS NULL OR EXISTS (
+               SELECT 1 FROM faces f JOIN persons p ON p.id=f.person_id
+               WHERE f.asset_id=assets.id AND p.id=$1 AND NOT p.hidden AND p.merged_into IS NULL))
+           AND ($2::text IS NULL OR assets.type=$2)
+           AND ($3::date IS NULL OR ((taken_at AT TIME ZONE 'UTC') + make_interval(secs => coalesce(tz_offset_s,0)))::date >= $3)
+           AND ($4::date IS NULL OR ((taken_at AT TIME ZONE 'UTC') + make_interval(secs => coalesce(tz_offset_s,0)))::date <= $4)
+           AND ($5::text[] IS NULL OR assets.id=ANY($5))
+         ORDER BY array_position($5,assets.id), assets.taken_at DESC NULLS LAST, assets.id
+         LIMIT $6 OFFSET $7");
+    let rows = c
+        .query(
+            &sql,
+            &[
+                &pid,
+                &q.media_type,
+                &q.from_date,
+                &q.to_date,
+                &ranked,
+                &(limit as i64 + 1),
+                &q.offset,
+            ],
+        )
+        .await?;
+    drop(c);
+    let next_offset = (rows.len() > limit).then(|| q.offset + limit as i64);
+    let ordered: Vec<_> = rows
+        .into_iter()
+        .take(limit)
+        .map(|row| {
+            let id: String = row.get(0);
+            let score = scores.get(id.as_str()).copied().flatten();
+            (id, score)
+        })
+        .collect();
+    let mut items = hydrate_media_items(&app, &ordered, true).await?;
     let transcript_snippets = raw["transcript_snippets"].as_object();
     let caption_snippets = raw["caption_snippets"].as_object();
 
-    // Optional post-filters (`person_id`, `media_type`) before hydration
-    ordered.truncate(limit * 2);
-    let mut items = hydrate_media_items(&app, &ordered, true).await?;
     if let Some(map) = transcript_snippets {
         for item in &mut items {
             if let Some(s) = map.get(&item.id).and_then(|v| v.as_str()) {
@@ -271,20 +346,18 @@ pub async fn media_search(
             }
         }
     }
-    if let Some(pid) = q.person_id {
-        items.retain(|it| it.people.iter().any(|p| p.id == pid));
-    }
-    if let Some(ref mt) = q.media_type {
-        items.retain(|it| &it.media_type == mt);
-    }
-    items.truncate(limit);
-    let total = items.len();
-
-    Ok(Json(MediaSearchResponse {
+    Ok(Json(MediaPage {
         query: term,
         semantic,
-        total,
-        items,
+        total: items.len(),
+        items: items
+            .into_iter()
+            .map(|item| PageItem {
+                taken_at: item.taken_at,
+                item,
+            })
+            .collect(),
+        next_offset,
     }))
 }
 

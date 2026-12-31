@@ -91,6 +91,7 @@ pub fn person_json(r: &tokio_postgres::Row) -> Value {
         "name": r.get::<_, Option<String>>(1),
         "cover_face": r.get::<_, Option<i64>>(2),
         "photos": r.get::<_, i64>(3),
+        "count": r.get::<_, i64>(3),
         // 'person', or a species for a pet ('dog', 'cat', 'horse', 'bird')
         "kind": r.get::<_, String>(4),
     })

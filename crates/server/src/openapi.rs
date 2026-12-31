@@ -144,6 +144,29 @@ fn op_with_status(
     })
 }
 
+fn search_media() -> Value {
+    let mut op = op(
+        "MediaSearch",
+        "searchMedia",
+        "Hybrid GPU semantic embedding (`wemm2b`), face/person, pet, place, and OCR search returning structured JSON items",
+        "MediaSearchResponse",
+    );
+    op["description"] = json!(
+        "Exact name or ID in person, or person_id. Inclusive capture dates use the recorded offset, default UTC. Pass nextOffset as offset until absent. Text queries page through ranked candidates."
+    );
+    op["parameters"] = json!([
+        {"in": "query", "name": "q", "schema": {"type": "string"}},
+        {"in": "query", "name": "person", "schema": {"type": "string"}},
+        {"in": "query", "name": "person_id", "schema": {"type": "integer"}},
+        {"in": "query", "name": "media_type", "schema": {"type": "string"}},
+        {"in": "query", "name": "fromDate", "schema": {"type": "string", "format": "date"}},
+        {"in": "query", "name": "toDate", "schema": {"type": "string", "format": "date"}},
+        {"in": "query", "name": "offset", "schema": {"type": "integer", "minimum": 0}},
+        {"in": "query", "name": "limit", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}
+    ]);
+    op
+}
+
 fn check_assets_exist() -> Value {
     let mut operation = op(
         "Photos",
@@ -316,7 +339,7 @@ pub fn spec() -> Value {
             },
             // Developer Media Search
             "/v1/media/search": {
-                "get": op("MediaSearch", "searchMedia", "Hybrid GPU semantic embedding (`wemm2b`), face/person, pet, place, and OCR search returning structured JSON items", "MediaSearchResponse")
+                "get": search_media()
             },
             "/v1/media/similar/{id}": {
                 "get": op("MediaSearch", "findSimilarMedia", "Exact cosine visual similarity search against the in-memory 2048-d embedding matrix", "MediaSearchResponse")

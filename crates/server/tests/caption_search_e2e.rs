@@ -492,6 +492,8 @@ async fn caption_api_and_search_e2e() {
             .is_some_and(|s| s.contains("solar panel"))
     );
 
+    check_media_pages(&h, photo_id, video_id, plain_id).await;
+
     // 9. Cascade delete removes caption when asset is deleted
     {
         let c = h.pool.get().await.unwrap();
@@ -507,4 +509,101 @@ async fn caption_api_and_search_e2e() {
         .await
         .unwrap();
     assert_eq!(after_delete.status(), StatusCode::NOT_FOUND);
+}
+
+async fn check_media_pages(h: &TestHarness, photo: &str, video: &str, other: &str) {
+    let c = h.pool.get().await.unwrap();
+    let pid: i64 = c
+        .query_one(
+            "INSERT INTO persons(display_name) VALUES ('Test Subject') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    c.execute(
+        "INSERT INTO faces(asset_id,person_id) VALUES ($1,$3),($1,$3),($2,$3)",
+        &[&photo, &video, &pid],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE assets SET taken_at='2026-07-31T23:30:00Z',tz_offset_s=3600 WHERE id=$1",
+        &[&photo],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE assets SET taken_at='2026-08-31T22:00:00Z',tz_offset_s=0 WHERE id IN ($1,$2)",
+        &[&video, &other],
+    )
+    .await
+    .unwrap();
+    drop(c);
+    let get = |q: &str| {
+        h.client
+            .get(format!("{}/v1/media/search?{q}", h.base_url))
+            .bearer_auth(&h.master_token)
+            .send()
+    };
+    let page = async |q: &str| {
+        get(q)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let aug = "fromDate=2026-08-01&toDate=2026-08-31";
+    let all = page(&format!("person=test%20subject&{aug}")).await;
+    assert_eq!(all["total"], 2);
+    assert!(all["items"][0]["takenAt"].is_string());
+    assert_eq!(all["items"][0]["takenAt"], all["items"][0]["taken_at"]);
+    let c = h.pool.get().await.unwrap();
+    c.execute(
+        "INSERT INTO persons(display_name) VALUES ('Test Subject')",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get("person=Test%20Subject").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    c.execute("UPDATE persons SET is_me=true WHERE id=$1", &[&pid])
+        .await
+        .unwrap();
+    drop(c);
+    assert_eq!(all, page(&format!("person=Test%20Subject&{aug}")).await);
+    assert_eq!(all["items"][0]["id"], video);
+    assert_eq!(all["items"][1]["id"], photo);
+    assert_eq!(all, page(&format!("person={pid}&{aug}")).await);
+    assert_eq!(all, page(&format!("person_id={pid}&{aug}")).await);
+    let first = page(&format!("person={pid}&limit=1")).await;
+    assert_eq!(first["nextOffset"], 1);
+    let last = page(&format!("person={pid}&limit=1&offset=1")).await;
+    assert_eq!(last["items"][0]["id"], photo);
+    assert!(last.get("nextOffset").is_none());
+    assert_eq!(page("person=Test").await["total"], 0);
+    assert_eq!(
+        page(&format!("person={pid}&from_date=2026-08-02")).await["total"],
+        1
+    );
+    assert_eq!(
+        page(&format!("person={pid}&toDate=2026-07-31")).await["total"],
+        0
+    );
+    for invalid in [
+        "offset=-1",
+        "fromDate=bad",
+        "toDate=2026-07-31&fromDate=2026-08-01",
+        "person=",
+    ] {
+        assert_eq!(
+            get(invalid).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
 }
