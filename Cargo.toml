@@ -15,7 +15,7 @@ repository = "https://github.com/luka-loehr/atlas"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
-deadpool-postgres = "0.14"
+deadpool-postgres = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 pgvector = { version = "0.4", features = ["postgres"] }
 serde = { version = "1", features = ["derive"] }
