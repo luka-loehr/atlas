@@ -26,6 +26,7 @@ UNITS=(atlas-bulk-backup atlas-github-sync atlas-agentbrain-backup atlas-pg-back
 TIMERS=(atlas-bulk-backup.timer atlas-pg-backup.timer atlas-bulk-backup-scrub.timer)
 
 now=$(date +%s)
+scrub_running=
 # atlas is switched off whenever it is not needed. A job counts as late only
 # if the box has been up long enough for it to have run since boot.
 up=$(cut -d. -f1 /proc/uptime)
@@ -106,10 +107,18 @@ else
   # that has not had its first one yet.
   born=$(stat -c %W "$DEST/current" 2>/dev/null || echo 0)
   if [ "$born" -gt 0 ] && [ $((now - born)) -gt $((45 * 86400)) ]; then
-    scrub=$(btrfs scrub status "$DEST" 2>/dev/null)
-    started=$(sed -n 's/^Scrub started: *//p' <<<"$scrub" | xargs -r -I{} date -d {} +%s 2>/dev/null)
-    if ! grep -q 'Status: *finished' <<<"$scrub" || [ -z "$started" ] || [ $((now - started)) -gt $((45 * 86400)) ]; then
-      problem "scrub:stale" "no btrfs scrub of $DEST finished in the last 45 days: sudo systemctl start atlas-bulk-backup-scrub.service"
+    # Btrfs replaces the last result as soon as the next scrub starts.
+    # Defer the age check only within the service's 24-hour timeout.
+    scrub=$(LC_ALL=C btrfs scrub status "$DEST" 2>/dev/null) || scrub=
+    stamp=$(sed -n 's/^Scrub started: *//p' <<<"$scrub")
+    age=-1
+    if [[ -n $stamp ]] && started=$(LC_ALL=C date -d "$stamp" +%s 2>/dev/null); then
+      age=$((now - started))
+    fi
+    if grep -Eq '^Status: +running *$' <<<"$scrub" && (( age >= 0 && age < 86400 )); then
+      scrub_running=1
+    elif ! grep -Eq '^Status: +finished *$' <<<"$scrub" || (( age < 0 || age > 45 * 86400 )); then
+      problem "scrub:stale" "check btrfs scrub status on $DEST: no recent completion confirmed"
     fi
   fi
 fi
@@ -151,6 +160,7 @@ shopt -s nullglob
 for f in "$STATE"/*; do
   k=$(basename "$f")
   [[ $k =~ ^(timer|hook|unit|bulk|sync|brain|pg|disk|smart|scrub|key): ]] || continue
+  [[ $k == scrub:stale && -n $scrub_running ]] && continue
   key=$k
   for p in "${!problems[@]}"; do [ "$(printf '%s' "$p" | tr -c 'A-Za-z0-9._@:-' '_')" = "$k" ] && key=""; done
   [ -n "$key" ] || continue
@@ -163,6 +173,7 @@ if [ -n "$weekly" ]; then
     if [ "${#problems[@]}" = 0 ]; then echo "All backup checks pass."; else
       echo "Open problems:"; for k in "${!problems[@]}"; do echo "- ${problems[$k]}"; done; fi
     echo
+    [[ -z $scrub_running ]] || echo "Disk scrub in progress, completion pending."
     echo "Bulk backup:  $(jq -c . "$BULK_STATUS" 2>/dev/null || echo 'no status')"
     echo "GitHub sync:  $(jq -c 'del(.failed, .orphans) + {failed: (.failed|length), orphans: .orphans}' "$SYNC_STATUS" 2>/dev/null || echo 'no status')"
     echo "agentbrain:   $(jq -c 'del(.sha256)' "$BRAIN_STATUS" 2>/dev/null || echo 'no status')"
